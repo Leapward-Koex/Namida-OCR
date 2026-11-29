@@ -138,6 +138,20 @@ jobs:
           python -m pip install -r tests/release/requirements.txt
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends openbox xdotool xvfb xauth
+      - name: Resolve duplicate Edge sandbox profiles on the runner
+        if: matrix.browser == 'edge'
+        run: |
+          # Two profiles attached to the same executable prevent Edge from
+          # creating its sandbox. Keep Ubuntu's profile on this disposable VM.
+          ubuntu_profile=/etc/apparmor.d/msedge
+          edge_profile=/etc/apparmor.d/microsoft-edge-stable
+          if [[ -f "$ubuntu_profile" && -f "$edge_profile" ]] &&
+             grep -Fq 'profile msedge /opt/microsoft/msedge/msedge ' "$ubuntu_profile" &&
+             grep -Fq 'profile microsoft-edge-stable /opt/microsoft/msedge/msedge ' "$edge_profile" &&
+             sudo grep -q '^microsoft-edge-stable (' /sys/kernel/security/apparmor/profiles; then
+            sudo apparmor_parser --replace "$ubuntu_profile"
+            sudo apparmor_parser --remove "$edge_profile"
+          fi
       - name: Test the packaged extension
         env:
           BROWSER: ${{ matrix.browser }}
