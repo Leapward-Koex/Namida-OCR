@@ -2,11 +2,11 @@
 
 # OCR Performance Report
 
-Generated: 2026-11-29T03:35:54.011Z
+Generated: 2026-11-29T07:54:30.844Z
 Repository: `Leapward-Koex/Namida-OCR`
 Branch: `master`
-Commit: [`7a71ed0`](https://github.com/Leapward-Koex/Namida-OCR/commit/7a71ed01b077ef0dd30387b6c213b811f176d5e4)
-Workflow run: [#15](https://github.com/Leapward-Koex/Namida-OCR/actions/runs/46220625788)
+Commit: [`042f595`](https://github.com/Leapward-Koex/Namida-OCR/commit/042f5954721268367c8c4028713f2af773205799)
+Workflow run: [#17](https://github.com/Leapward-Koex/Namida-OCR/actions/runs/46239628246)
 Tesseract input mode: `fixture`
 PaddleOCR ONNX input mode: `fixture`; provider: `wasm`
 
@@ -14,8 +14,8 @@ PaddleOCR ONNX input mode: `fixture`; provider: `wasm`
 
 | Backend | Status | Model | Variant | Exact Matches | Exact Match Rate | Avg Character Accuracy | Build Time | Test Time | Total Time |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Tesseract | Passed | jpn_vert | n/a | 7/30 | 23.3% | 54.4% | n/a | 46s | n/a |
-| PaddleOCR ONNX | Passed | jpn_vert | server | 20/30 | 66.7% | 89.4% | n/a | 1m 35s | n/a |
+| Tesseract | Passed | jpn_vert | n/a | 7/30 | 23.3% | 54.4% | n/a | 39s | n/a |
+| PaddleOCR ONNX | Passed | jpn_vert | server | 20/30 | 66.7% | 89.4% | n/a | 1m 40s | n/a |
 
 ## Comparison
 
