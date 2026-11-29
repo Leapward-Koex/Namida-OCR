@@ -49,7 +49,12 @@ def _start(browser):
             options = webdriver.EdgeOptions()
             driver_class = webdriver.Edge
             browser_executable = "microsoft-edge"
-            service = webdriver.EdgeService(executable_path=_driver_path(browser, "msedgedriver", "EDGEWEBDRIVER"))
+            driver_log = os.getenv("NAMIDA_EDGE_DRIVER_LOG")
+            service = webdriver.EdgeService(
+                executable_path=_driver_path(browser, "msedgedriver", "EDGEWEBDRIVER"),
+                service_args=["--verbose"] if driver_log else None,
+                log_output=driver_log,
+            )
         else:
             raise ValueError(f"Unsupported release browser {browser!r}")
 

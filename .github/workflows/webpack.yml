@@ -142,11 +142,18 @@ jobs:
         env:
           BROWSER: ${{ matrix.browser }}
           ARCHIVE: release-assets/namida-ocr-${{ matrix.asset }}-${{ needs.quality.outputs.version }}.zip
+          NAMIDA_EDGE_BINARY: /opt/microsoft/msedge/msedge
+          NAMIDA_EDGE_DRIVER_LOG: ${{ runner.temp }}/msedgedriver.log
         run: |
           xvfb-run -a --server-args="-screen 0 1440x1000x24" bash -eu <<'BROWSER_TEST'
           openbox >"$RUNNER_TEMP/openbox.log" 2>&1 &
           python tests/release/run.py --browser "$BROWSER" --archive "$ARCHIVE" --results-dir test-results/release
           BROWSER_TEST
+      - name: Show Edge startup diagnostics
+        if: failure() && matrix.browser == 'edge'
+        run: |
+          if [[ -f "$RUNNER_TEMP/msedgedriver.log" ]]; then tail -150 "$RUNNER_TEMP/msedgedriver.log"; fi
+          sudo journalctl -k -b --grep='msedge' --lines=15 --no-pager
       - name: Upload browser regression results
         if: always()
         uses: actions/upload-artifact@v4
