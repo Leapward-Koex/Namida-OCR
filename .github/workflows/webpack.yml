@@ -47,7 +47,7 @@ jobs:
   build:
     needs: quality
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
@@ -67,12 +67,28 @@ jobs:
         run: npm run build:${{ matrix.browser }}
       - name: Verify version, identity and browser packaging
         run: node scripts/verify-extension-build.cjs dist ${{ matrix.browser }}
-      - name: Install Chromium for the build identity smoke test
+      - name: Install Chromium for extension integration tests
         if: matrix.browser == 'chrome'
         run: npx playwright install --with-deps chromium
-      - name: Check popup build identity offline
+      - name: Check Chromium capture, OCR, upscaling and build identity
         if: matrix.browser == 'chrome'
-        run: npx playwright test tests/build.spec.ts --workers 5
+        run: >
+          npx playwright test --workers 5
+          tests/build.spec.ts tests/capture.spec.ts
+          tests/upscaler.spec.ts tests/tesseract.spec.ts tests/paddle-preload.spec.ts
+      - name: Upload Chromium integration failure diagnostics
+        if: failure() && matrix.browser == 'chrome'
+        uses: actions/upload-artifact@v4
+        with:
+          name: chromium-integration-failures
+          path: |
+            test-results/.playwright-artifacts/**/trace.zip
+            test-results/.playwright-artifacts/**/test-failed-*.png
+            test-results/.playwright-artifacts/**/error-context.md
+          include-hidden-files: true
+          if-no-files-found: warn
+          overwrite: true
+          retention-days: 14
       - name: Package extension ZIP
         env:
           BUILD_VERSION: ${{ needs.quality.outputs.version }}
@@ -89,9 +105,61 @@ jobs:
           compression-level: 0
           retention-days: 14
 
+  browser-regression:
+    name: Release regression (${{ matrix.browser }})
+    needs: [quality, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - browser: chrome
+            asset: chromium
+          - browser: edge
+            asset: chromium
+          - browser: firefox
+            asset: firefox
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: extension-${{ matrix.asset }}
+          path: release-assets
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      # The Ubuntu 24.04 image supplies Google Chrome, Microsoft Edge, Firefox
+      # and their matching drivers. Run headed for native focus and shortcuts.
+      - name: Install browser test dependencies
+        run: |
+          python -m pip install -r tests/release/requirements.txt
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends openbox xdotool xvfb xauth
+      - name: Test the packaged extension
+        env:
+          BROWSER: ${{ matrix.browser }}
+          ARCHIVE: release-assets/namida-ocr-${{ matrix.asset }}-${{ needs.quality.outputs.version }}.zip
+        run: |
+          xvfb-run -a --server-args="-screen 0 1440x1000x24" bash -eu <<'BROWSER_TEST'
+          openbox >"$RUNNER_TEMP/openbox.log" 2>&1 &
+          python tests/release/run.py --browser "$BROWSER" --archive "$ARCHIVE" --results-dir test-results/release
+          BROWSER_TEST
+      - name: Upload browser regression results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-regression-${{ matrix.browser }}
+          path: test-results/release/
+          if-no-files-found: warn
+          overwrite: true
+          retention-days: 14
+
   prerelease:
     if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
-    needs: [quality, build]
+    needs: [quality, build, browser-regression]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -110,6 +178,24 @@ jobs:
         env:
           BUILD_VERSION: ${{ needs.quality.outputs.version }}
         run: python scripts/verify-release-archives.py release-assets "$BUILD_VERSION" "$GITHUB_SHA"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: browser-regression-*
+          path: browser-results
+      - name: Match release ZIPs to all three browser runs
+        env:
+          BUILD_VERSION: ${{ needs.quality.outputs.version }}
+        run: |
+          set -euo pipefail
+          for browser in chrome edge firefox; do
+            asset=chromium
+            if [[ "$browser" == firefox ]]; then asset=firefox; fi
+            digest="$(jq -er --arg browser "$browser" '
+              select(.browser == $browser and .status == "passed") |
+              .archiveSha256 | select(test("^[0-9a-f]{64}$"))
+            ' "browser-results/browser-regression-$browser/summary.json")"
+            printf '%s  %s\n' "$digest" "release-assets/namida-ocr-${asset}-${BUILD_VERSION}.zip" | sha256sum --check
+          done
       - name: Generate changelog and publish prerelease
         env:
           GH_TOKEN: ${{ github.token }}

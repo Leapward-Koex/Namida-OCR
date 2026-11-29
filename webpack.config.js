@@ -194,7 +194,11 @@ module.exports = (env = {}) => {
                     // { from: 'node_modules/tesseract.js-core/tesseract-core-simd.wasm.js', to: 'libs/tesseract-core/tesseract-core-simd.wasm.js' },  // These exceed firefox 4MB js file limit
                     { from: 'node_modules/tesseract.js-core/tesseract-core-lstm.wasm.js', to: 'libs/tesseract-core/tesseract-core-lstm.wasm.js' },
                     { from: 'node_modules/tesseract.js-core/tesseract-core-simd-lstm.wasm.js', to: 'libs/tesseract-core/tesseract-core-simd-lstm.wasm.js' },
-                    { from: 'node_modules/tesseract.js/dist/worker.min.js', to: 'libs/tesseract-worker/worker.min.js' },
+                    { from: 'node_modules/tesseract.js/dist/worker.min.js', to: browser === 'firefox'
+                        ? 'libs/tesseract-worker/tesseract.min.js' : 'libs/tesseract-worker/worker.min.js' },
+                    ...(browser === 'firefox' ? [{
+                        from: 'src/background/ocr/tesseract-firefox-worker.js', to: 'libs/tesseract-worker/worker.min.js',
+                    }] : []),
                     { from: 'node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.mjs', to: 'libs/onnxruntime/ort-wasm-simd-threaded.mjs' },
                     { from: 'node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.wasm', to: 'libs/onnxruntime/ort-wasm-simd-threaded.wasm' },
                     { from: 'node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.jsep.mjs', to: 'libs/onnxruntime/ort-wasm-simd-threaded.jsep.mjs' },

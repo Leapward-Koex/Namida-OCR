@@ -14,6 +14,58 @@ const compiledBackend = compile('../src/background/ocr/TesseractOcrBackend.ts');
 const compiledScoring = compile('../src/background/ocr/OcrTextScoring.ts');
 const PSM = { AUTO: '3', SINGLE_BLOCK_VERT_TEXT: '5', SINGLE_BLOCK: '6' };
 
+test('the Firefox worker recovers only failed offline reads of its own packaged traineddata', async () => {
+    const script = readFileSync(new URL('../src/background/ocr/tesseract-firefox-worker.js', import.meta.url), 'utf8');
+    const failedFetch = new TypeError('NetworkError');
+    const xhrUrls = [];
+    const bytes = Uint8Array.of(11, 17).buffer;
+    let status = 200;
+    let fetchError = null;
+    const worker = {
+        location: new URL('moz-extension://namida/libs/tesseract-worker/worker.min.js'),
+        navigator: { onLine: false },
+        async fetch() {
+            if (fetchError) throw fetchError;
+            return 'normal worker response';
+        },
+    };
+    class LocalRequest {
+        open(method, url) { assert.equal(method, 'GET'); xhrUrls.push(url); }
+        send() {
+            assert.equal(this.responseType, 'arraybuffer');
+            this.status = status;
+            this.response = bytes;
+            this.onload();
+        }
+    }
+    const imports = [];
+    vm.runInNewContext(script, {
+        URL, Response, ArrayBuffer, self: worker, XMLHttpRequest: LocalRequest,
+        importScripts: script => imports.push(script),
+    });
+    assert.deepEqual(imports, ['./tesseract.min.js']);
+    const model = 'moz-extension://namida/libs/tesseract-lang/jpn_vert.traineddata';
+    assert.equal(await worker.fetch(model), 'normal worker response');
+    fetchError = failedFetch;
+    worker.navigator.onLine = true;
+    await assert.rejects(worker.fetch(model), error => error === failedFetch);
+    worker.navigator.onLine = false;
+    for (const unrelated of [
+        model.replace('://namida/', '://other/'), model.replace('moz-extension:', 'https:'),
+        model.replace('tesseract-lang', 'paddleocr'), model + '.gz',
+    ]) {
+        await assert.rejects(worker.fetch(unrelated), error => error === failedFetch);
+    }
+    assert.deepEqual(xhrUrls, []);
+    status = 404;
+    await assert.rejects(worker.fetch(model), /status 404/);
+    status = 200;
+    const response = await worker.fetch(model);
+    assert.equal(response.ok, true);
+    assert.deepEqual(await response.arrayBuffer(), bytes);
+    assert.deepEqual(xhrUrls, [model, model]);
+});
+
 function deferred() {
     let resolve;
     let reject;

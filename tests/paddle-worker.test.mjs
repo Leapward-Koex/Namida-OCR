@@ -36,13 +36,16 @@ function session(overrides = {}) {
     };
 }
 
-function harness({ gpu = true, adapter = { info: { vendor: 'example', architecture: 'test', isFallbackAdapter: false } } } = {}) {
-    const posted = [], creations = [], fetched = [], inputs = [], createPlans = [], fetchPlans = [];
+function harness({
+    gpu = true, adapter = { info: { vendor: 'example', architecture: 'test', isFallbackAdapter: false } },
+    origin = 'chrome-extension://local', online = true,
+} = {}) {
+    const posted = [], creations = [], fetched = [], inputs = [], createPlans = [], fetchPlans = [], xhrRequests = [], xhrPlans = [];
     const lost = deferred();
     const device = { lost: lost.promise };
     let requestId = 0, adapterRequests = 0;
     const scope = {
-        location: { href: 'chrome-extension://local/paddle-worker.js' },
+        location: { href: `${origin}/paddle-worker.js` },
         navigator: gpu ? { gpu: { async requestAdapter(options) { adapterRequests += 1; assert.equal(options.powerPreference, 'high-performance'); return adapter; } } } : {},
         onmessage: null,
         async fetch(url) {
@@ -53,6 +56,7 @@ function harness({ gpu = true, adapter = { info: { vendor: 'example', architectu
             posted.push({ message: structuredClone(message, { transfer }), transfers: transfer.length });
         },
     };
+    scope.navigator.onLine = online;
     const ort = {
         env: { wasm: {}, webgpu: { device } },
         Tensor: class {
@@ -66,7 +70,18 @@ function harness({ gpu = true, adapter = { info: { vendor: 'example', architectu
             },
         },
     };
-    const context = vm.createContext({ exports: {}, URL, Float32Array, Uint8Array, Error });
+    const context = vm.createContext({
+        exports: {}, URL, Float32Array, Uint8Array, ArrayBuffer, Error,
+        XMLHttpRequest: class {
+            status = 200;
+            response = new Uint8Array([4, 5, 6]).buffer;
+            open(method, url) { assert.equal(method, 'GET'); xhrRequests.push(url); }
+            send() {
+                assert.equal(this.responseType, 'arraybuffer');
+                queueMicrotask(() => xhrPlans.length ? xhrPlans.shift()(this) : this.onload());
+            }
+        },
+    });
     vm.runInContext(compiled, context);
     context.exports.installPaddleWorker(scope, ort);
     function send(request) {
@@ -76,7 +91,7 @@ function harness({ gpu = true, adapter = { info: { vendor: 'example', architectu
     }
     const initialize = (provider = 'wasm', models = []) => send({
         type: 'init', provider, models,
-        runtimeBaseUrl: 'chrome-extension://local/libs/onnxruntime/', modelBaseUrl: 'chrome-extension://local/libs/paddleocr/',
+        runtimeBaseUrl: `${origin}/libs/onnxruntime/`, modelBaseUrl: `${origin}/libs/paddleocr/`,
     });
     const run = (overrides = {}) => send({ type: 'run', key: 'detector', modelPath: 'detection/model.onnx', input: input(), ...overrides });
     function response(id) {
@@ -84,9 +99,50 @@ function harness({ gpu = true, adapter = { info: { vendor: 'example', architectu
         assert.ok(found, `Expected worker response ${id}; got ${JSON.stringify(posted)}`);
         return found.message;
     }
-    return { scope, ort, posted, creations, fetched, inputs, createPlans, fetchPlans, lost, device, send, initialize, run, response,
+    return { scope, ort, posted, creations, fetched, inputs, createPlans, fetchPlans, xhrRequests, xhrPlans,
+        lost, device, send, initialize, run, response,
         get adapterRequests() { return adapterRequests; } };
 }
+
+test('Firefox Work Offline falls back to a packaged model read and caches the resulting session', async () => {
+    const h = harness({ origin: 'moz-extension://local', online: false });
+    h.fetchPlans.push(() => { throw new TypeError('NetworkError when attempting to fetch resource.'); });
+    const init = h.initialize('wasm', [{ key: 'detector', path: 'detection/model.onnx' }]);
+    const run = h.run();
+    await flush();
+    assert.equal(h.response(init).type, 'initialized');
+    assert.equal(h.response(run).type, 'result');
+    assert.deepEqual(h.xhrRequests, ['moz-extension://local/libs/paddleocr/detection/model.onnx']);
+    assert.deepEqual(h.fetched, h.xhrRequests);
+    assert.deepEqual(h.creations.map(({ bytes }) => [...bytes]), [[4, 5, 6]]);
+});
+
+test('an unreadable Firefox offline model still reports a model load failure and can retry', async () => {
+    const h = harness({ origin: 'moz-extension://local', online: false });
+    h.fetchPlans.push(...Array.from({ length: 2 }, () => () => { throw new TypeError('Offline'); }));
+    h.xhrPlans.push(request => { request.status = 404; request.onload(); });
+    h.initialize();
+    const first = h.run();
+    const second = h.run();
+    await flush();
+    assert.equal(h.response(first).error.kind, 'model');
+    assert.match(h.response(first).error.message, /HTTP 404/);
+    assert.equal(h.response(second).type, 'result');
+    assert.equal(h.creations.length, 1);
+});
+
+test('model fetch failures in Chromium or online Firefox keep their original error', async () => {
+    for (const options of [{ online: false }, { origin: 'moz-extension://local' }]) {
+        const h = harness(options);
+        h.fetchPlans.push(() => { throw new TypeError('Original fetch error'); });
+        h.initialize();
+        const run = h.run();
+        await flush();
+        assert.equal(h.response(run).error.kind, 'model');
+        assert.match(h.response(run).error.message, /Original fetch error/);
+        assert.deepEqual(h.xhrRequests, []);
+    }
+});
 
 test('configures extension-local JSEP assets and one WASM thread without touching WebGPU', async () => {
     const h = harness();

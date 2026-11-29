@@ -39,6 +39,7 @@
 
 - **Privacy-Friendly**  
   No internet connection is required during OCR, upscaling, or text-to-speech. Everything is handled using local models bundled with the extension.
+  Tesseract and PaddleOCR can load their bundled models on a fresh Firefox install in **Work Offline** mode.
 
 ## Usage
 
@@ -101,7 +102,7 @@
 
 ### Automatic builds and releases
 
-Pushes to `master` run the build/release workflow: unit and dictionary checks, separate Chrome/Edge and Firefox production builds, package verification, then an automatic GitHub prerelease tagged `build-<run number>`. Pull requests build the same ZIPs as workflow artifacts without publishing. The workflow can also be dispatched manually; only `master` publishes. Release notes include the source commit, changes since the preceding build, both browser ZIPs and SHA-256 checksums. Only the release job has repository write permission; it uses `GITHUB_TOKEN` without additional release secrets.
+The build workflow runs unit, dictionary and Chromium integration tests, then tests the production ZIPs in Google Chrome, Microsoft Edge and Firefox. Pull requests to `master` run these checks. On `master`, publication waits for all three browsers to pass and verifies that the ZIPs being attached have the same SHA-256 hashes as the packages tested. The GitHub prerelease is tagged `build-<run number>` and includes both packages, checksums and changes since the preceding build. Only the release job has repository write permission. You can also dispatch the workflow manually.
 
 Versions are automatic build counters, not semantic versions. For workflow run `N`, the extension version is `2.floor(N / 65536).(N % 65536)`; for example, run 42 is `2.0.42` and run 65536 is `2.1.0`. The leading `2` makes these versions newer than the previous `1.x` releases. Splitting the counter keeps every component within [Chrome's version limits](https://developer.chrome.com/docs/extensions/reference/manifest/version). Keep this workflow's run counter continuous; if replacing it with a new counter, advance the leading epoch before publishing.
 
@@ -114,6 +115,24 @@ ZIPs have `manifest.json` at their root. Chromium packages serve Chrome and Edge
 Tesseract language assets are packaged as uncompressed `libs/tesseract-lang/jpn.traineddata` and `jpn_vert.traineddata` for all browsers because Edge Add-ons rejects the `.gz` files. The release ZIP still compresses these assets for distribution. Tesseract and experimental Scribe load the same local model data with `gzip: false`; OCR quality is unchanged.
 
 Run `npm run test:build` and `python -m unittest discover -s tests -p test_release_archives.py` to check version ordering and release packaging guards. After a default production build, `node scripts/verify-extension-build.cjs dist chrome` (or `firefox`) checks the generated identity and bundle.
+
+### Run the release regression suite locally
+
+GitHub Actions runs each browser in its own virtual display. To reproduce locally, use Windows with an interactive desktop, or Linux with X11, a window manager and `xdotool`. Install the target desktop browsers, Node.js and Python 3.11 or newer. Run these commands from the repository root with your Python environment active.
+
+```sh
+npm ci
+python -m pip install -r tests/release/requirements.txt
+npm run test:release
+```
+
+The runner builds the two production packages in a temporary directory. It starts clean browser profiles one at a time, sends the real Alt+Q shortcut, drags over known Japanese text, and checks the floating result, furigana and plain-text paste. The clipboard check replaces the clipboard on the test desktop.
+
+The checks cover both Tesseract directions, PaddleOCR with default acceleration and CPU explicitly selected, a blank selection, and saved settings. A proxy blocks external HTTP and HTTPS requests. The test fixture is served on loopback. Firefox installs the packaged add-on in Work Offline mode.
+
+Use `npm run test:release -- --browser edge` for a single browser. To reproduce a CI failure with its exact package, run `python tests/release/run.py --browser edge --archive path/to/chromium.zip` (use the Firefox ZIP for Firefox). The runner uses installed drivers or Selenium Manager. To select specific executables, set the matching environment variables, such as `NAMIDA_EDGE_BINARY` and `NAMIDA_EDGE_DRIVER`.
+
+Each browser writes a `summary.json` with the checks, browser version and archive hash. On a scenario failure it also captures a screenshot and available browser messages. Find these under `test-results/release/` locally or in the workflow's `browser-regression-*` artifacts.
 
 ### Runtime and testing
 

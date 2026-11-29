@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Namida release fixture</title>
+<style>
+  body { margin: 24px; background: white; }
+  img, #blank { display: block; margin: 16px 0; }
+  #blank { width: 320px; height: 114px; }
+</style>
+<button id="seed">Set fixture clipboard</button>
+<label>Paste result <textarea id="paste" rows="1"></textarea></label>
+<img id="vertical" src="images/ocr-case-004.png" alt="Vertical OCR sample">
+<img id="horizontal" src="images/ocr-general-001.png" alt="Horizontal OCR sample">
+<div id="blank" aria-label="Blank selection"></div>
+<script>
+  document.title += ' ' + location.hash.slice(1);
+  document.getElementById('seed').onclick = async event => {
+    const button = event.currentTarget;
+    button.dataset.ready = 'pending';
+    try {
+      await navigator.clipboard.writeText(document.title);
+      button.dataset.ready = 'yes';
+    } catch (error) {
+      button.dataset.ready = error.name;
+    }
+  };
+</script>
+</html>

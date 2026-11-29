@@ -12,7 +12,10 @@ interface WorkerAdapter {
 
 export interface PaddleWorkerScope {
     location: { href: string };
-    navigator?: { gpu?: { requestAdapter(options: { powerPreference: 'high-performance' }): Promise<WorkerAdapter | null> } };
+    navigator?: {
+        onLine?: boolean;
+        gpu?: { requestAdapter(options: { powerPreference: 'high-performance' }): Promise<WorkerAdapter | null> };
+    };
     fetch(url: string): Promise<Response>;
     onmessage: ((event: { data: unknown }) => void) | null;
     postMessage(message: PaddleWorkerResponse, transfer?: Transferable[]): void;
@@ -85,9 +88,7 @@ export function installPaddleWorker(scope: PaddleWorkerScope, ort: typeof Ort): 
         }
         let model: ArrayBuffer;
         try {
-            const response = await scope.fetch(url);
-            if (!response.ok) throw new Error(`HTTP ${response.status}`);
-            model = await response.arrayBuffer();
+            model = await readModel(url);
             if (!model.byteLength) throw new Error('empty model file');
         } catch (error) {
             throw new WorkerFailure('model', `Unable to load bundled ONNX model ${key}: ${errorMessage(error)}`);
@@ -114,6 +115,34 @@ export function installPaddleWorker(scope: PaddleWorkerScope, ort: typeof Ort): 
         } catch (error) {
             try { await session.release(); } catch { /* The supervisor also destroys failed worker realms. */ }
             throw error;
+        }
+    }
+
+    async function readModel(url: string): Promise<ArrayBuffer> {
+        try {
+            const response = await scope.fetch(url);
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+            return await response.arrayBuffer();
+        } catch (error) {
+            // Firefox's worker fetch rejects even moz-extension: reads in Work Offline.
+            // XMLHttpRequest can still read the validated resource from the extension package.
+            if (!url.startsWith('moz-extension:') || scope.navigator?.onLine !== false) throw error;
+            return new Promise((resolve, reject) => {
+                const request = new XMLHttpRequest();
+                request.open('GET', url);
+                request.responseType = 'arraybuffer';
+                request.onload = () => {
+                    if (request.status !== 200) {
+                        reject(new Error(`HTTP ${request.status}`));
+                    } else if (request.response instanceof ArrayBuffer) {
+                        resolve(request.response);
+                    } else {
+                        reject(new Error('No model bytes returned by XMLHttpRequest'));
+                    }
+                };
+                request.onerror = request.onabort = () => reject(new Error('Could not read the local model with XMLHttpRequest'));
+                request.send();
+            });
         }
     }
 

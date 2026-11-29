@@ -41,8 +41,10 @@ When changing permissions, background execution, popup behavior, or shortcut flo
 - OCR, upscaling, and furigana generation are expected to run locally from the extension bundle.
 - Keep traineddata, WASM, and model assets bundled locally. Do not switch this project to CDN downloads or server-backed OCR.
 - Package Tesseract language data as uncompressed `libs/tesseract-lang/*.traineddata` for every browser to avoid Edge Add-ons rejecting `.gz` assets. If a source model is gzipped, decompress it during the build. Keep both Tesseract and experimental Scribe worker options at `gzip: false`.
+- Firefox's Tesseract worker retries a failed Work Offline fetch of its own bundled language data through XMLHttpRequest. Exercise this on a fresh packaged install so cached models cannot mask a loading failure.
 - Any `scribe.js-ocr` integration must continue to use extension-local language/model assets. Do not rely on its CDN fallback.
 - Any `paddleonnx` integration must continue to use extension-local ONNX, dictionary, manifest, and ONNX Runtime JSEP/WASM assets. Do not rely on remote model fetches or runtime downloads.
+- Keep Paddle's Firefox Work Offline fallback for bundled models. Gecko can reject worker `fetch()` before reaching a local `moz-extension:` resource. The worker uses XMLHttpRequest for the same validated model URL when this happens. Verify changes to the loading path with a fresh, packaged Firefox XPI installed after enabling Work Offline.
 - Keep both committed PaddleOCR bundles local to the repo when Chromium/server and Firefox/mobile packaging are supported, but only copy the browser-appropriate bundle into `dist/` at build time.
 - Keep the built PaddleOCR metadata file named `libs/paddleocr/paddleocr-manifest.json`; Chrome Web Store uploads must not include nested `manifest.json` files beyond the root extension manifest.
 - Keep pinned model revisions and ONNX/export-YAML SHA-256 hashes in `models/paddleocr/sources.json`. Preparation verifies these assets and preserves `inference.yml` beside each model. Update the lock deliberately when changing model sources.
@@ -77,7 +79,7 @@ The default OCR backend is `tesseract`. Normal builds expose popup settings that
 
 Firefox builds should package the smaller PP-OCRv6 `mobile_det_server_rec` mixed PaddleOCR bundle (`small_det` + `medium_rec`) by default to stay within Firefox add-on size limits. Chromium builds should continue to package the PP-OCRv6 `server` bundle (`medium_det` + `medium_rec`) by default unless `NAMIDA_PADDLE_ONNX_MODEL_VARIANT` / `--env paddleonnx_model_variant=...` explicitly overrides that selection.
 
-Playwright currently exercises the Chromium extension harness. Firefox and Edge changes still need build validation and targeted manual verification.
+Playwright exercises the Chromium extension harness. The separate release suite (`npm run test:release`) runs the unmodified packaged extension in Google Chrome, Microsoft Edge and Firefox. It uses a headed browser with a native Alt+Q shortcut to exercise the shipped activeTab permission. Keep the external-network restriction, Firefox Work Offline installation, exact OCR and clipboard assertions, and the per-browser ZIP digest checks. See the README for local prerequisites and testing a single archive.
 
 ## OCR Test Expectations
 
@@ -178,7 +180,7 @@ Remove-Item Env:NAMIDA_TEST_OCR_INPUT_MODE
 
 ## Change Guidance
 
-- `.github/workflows/webpack.yml` builds Chrome/Edge and Firefox ZIPs and publishes automatic `build-<run number>` prereleases from `master` only. Keep PR jobs read-only and preserve the stale-rerun and archive-identity guards. This publishes GitHub assets, not signed browser-store releases.
+- `.github/workflows/webpack.yml` builds Chrome/Edge and Firefox ZIPs and publishes automatic `build-<run number>` prereleases from `master` only after all three release browser checks pass on those ZIPs. Keep PR jobs read-only and preserve the stale-rerun, archive-identity and tested-hash guards. This publishes GitHub assets, not signed browser-store releases.
 - `scripts/build-info.cjs` maps the workflow counter to `2.<high 16 bits>.<low 16 bits>` and embeds commit/run/attempt metadata. Do not reset the workflow counter without advancing the version epoch. Numeric versions stay constant across reruns; each artifact records its actual attempt. Local builds use `2.0.0` plus source identity and a dirty marker. Do not manually bump package.json for extension releases.
 - Keep task-specific research, audit notes, probe results, and agent artifacts out of commits. Store temporary results in ignored `test-results/` or `.tmp/`; the CI-maintained `reports/ocr-performance.md` remains tracked. Retain reusable tests, fixture provenance, and required third-party notices.
 - Preserve the browser-extension-only architecture.

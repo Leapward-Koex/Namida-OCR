@@ -12,6 +12,7 @@
     "prepare:paddleocr-onnx:firefox": "python ./prepare-paddleocr-onnx.py --variant mobile_det_server_rec",
     "prepare:paddleocr-onnx:mobile": "python ./prepare-paddleocr-onnx.py --variant mobile",
     "test:e2e": "node ./run-playwright-e2e.mjs",
+    "test:release": "python tests/release/run.py",
     "test:e2e:tesseract": "node ./run-playwright-e2e.mjs --backend tesseract",
     "test:e2e:scribejs": "node ./run-playwright-e2e.mjs --backend scribejs",
     "test:e2e:paddleonnx": "node ./run-playwright-e2e.mjs --backend paddleonnx",
