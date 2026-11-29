@@ -28,6 +28,7 @@ function loadModule(filename, imports = {}, globals = {}) {
 const modelPipeline = loadModule('PaddleModelPipeline.ts');
 const contracts = loadModule('PaddleOnnxModelContract.ts');
 const readingOrder = loadModule('PaddleReadingOrder.ts');
+const retryPolicy = loadModule('PaddleCanvasRetry.ts', { './PaddleReadingOrder': readingOrder });
 const PSM = { AUTO: '3', SINGLE_BLOCK: '6', SINGLE_BLOCK_VERT_TEXT: '5' };
 
 function deferred() {
@@ -53,7 +54,7 @@ function box(x = 5, y = 2, width = 40, height = 12, score = 0.9) {
 
 function plain(value) { return JSON.parse(JSON.stringify(value)); }
 
-function harness() {
+function harness({ origin = 'chrome-extension://local', disableWasmFallback = false } = {}) {
     const manifest = JSON.parse(readFileSync(new URL('../models/paddleocr/server/manifest.json', import.meta.url)));
     manifest.detector.limit_side_len = 32;
     manifest.detector.max_side_len = 64;
@@ -86,6 +87,15 @@ function harness() {
     };
 
     class FakeRuntime {
+        async withRecognition(models, recognize) {
+            assert.deepEqual(plain(models), [
+                { key: 'detector', path: manifest.detector.model_path },
+                { key: 'recognizer', path: manifest.recognizer.model_path, outputClasses: manifest.recognizer.output_classes },
+            ]);
+            h.events.push(`begin:${this.constructor.name}`);
+            try { return await recognize(); }
+            finally { h.events.push('end'); }
+        }
         async initialize(models) {
             h.initializations.push(plain(models));
             for (const { key, path } of models) {
@@ -113,9 +123,10 @@ function harness() {
     }
 
     const backendModule = loadModule('PaddleOnnxOcrBackend.ts', {
-        'webextension-polyfill': { runtime: { getURL: path => `chrome-extension://local/${path}` } },
+        'webextension-polyfill': { runtime: { getURL: path => `${origin}/${path}` } },
         'tesseract.js': { PSM },
         './PaddleOnnxRuntime': { PaddleOnnxRuntime: FakeRuntime },
+        './PaddleFirefoxRuntime': { PaddleFirefoxRuntime: class FirefoxRuntime extends FakeRuntime {} },
         './PaddleOnnxModelContract': contracts,
         './PaddleModelPipeline': modelPipeline,
         './PaddleDbPostProcess': {
@@ -128,11 +139,14 @@ function harness() {
         './PaddleCropGeometry': { rectifyTextLine(image, points) { h.cropCalls.push({ image, points }); return h.crop; } },
         './PaddleImage': {
             async decodePaddleImage(url) { h.events.push(`decode:${url}`); return h.image; },
+            upscalePaddleImage(image) { h.events.push('upscale'); return pixels(image.width * 4, image.height * 4); },
             async encodePaddleImage() { h.events.push('encode'); return 'data:image/png;base64,crop'; },
         },
         './PaddleReadingOrder': readingOrder,
+        './PaddleCanvasRetry': retryPolicy,
     }, {
-        console: { debug() {} }, performance: { now: () => 100 },
+        __NAMIDA_PADDLE_ONNX_DISABLE_WASM_FALLBACK__: disableWasmFallback,
+        console: { debug() {}, warn() {} }, performance: { now: () => 100 },
         async fetch(url) {
             h.fetches.push(url);
             const failure = h.fetchFailures.shift();
@@ -148,6 +162,23 @@ function harness() {
     h.createBackend = () => new backendModule.PaddleOnnxOcrBackend();
     return h;
 }
+
+test('only the normal Firefox build uses the Firefox startup policy, including a first snip without preload', async () => {
+    for (const [origin, strict, runtimeName] of [
+        ['moz-extension://local', false, 'FirefoxRuntime'],
+        ['moz-extension://local', true, 'FakeRuntime'],
+        ['chrome-extension://local', false, 'FakeRuntime'],
+    ]) {
+        const h = harness({ origin, disableWasmFallback: strict });
+        h.backend.setDebugEnabled(true);
+        h.detections = [];
+        await h.backend.recognize('data:image/png;base64,tiny', PSM.AUTO);
+        assert.deepEqual(h.events.filter(s => s.startsWith('begin:') || s === 'end'), [`begin:${runtimeName}`, 'end']);
+        assert.equal(h.events.filter(s => s === 'inference:detector').length, 2);
+        assert.ok(h.events.indexOf(`begin:${runtimeName}`) < h.events.indexOf('inference:detector'));
+        assert.ok(h.events.lastIndexOf('inference:detector') < h.events.indexOf('end'));
+    }
+});
 
 test('runs one detector and one recognizer per detected line using real BGR/CTC contracts', async () => {
     const h = harness();
@@ -168,8 +199,9 @@ test('runs one detector and one recognizer per detected line using real BGR/CTC 
     assert.ok(h.fetches.every(url => url.startsWith('chrome-extension://local/libs/paddleocr/')));
 });
 
-test('a blank detection map returns empty text without whole-crop recognition or recovery', async () => {
+test('an ordinary blank crop returns empty text after one detector pass', async () => {
     const h = harness();
+    h.image = pixels(96, 64);
     h.detections = [];
     h.backend.setDebugEnabled(true);
     assert.equal(await h.backend.recognize('data:image/png;base64,blank', PSM.AUTO), '');
@@ -195,6 +227,7 @@ test('debug records quadrilaterals and calibrated confidence with raw multilingu
     const snapshot = h.backend.getLastDebugSnapshot();
     assert.equal(snapshot.workingImageDataUrl, 'data:image/png;base64,colored');
     assert.equal(snapshot.schemaVersion, 2);
+    assert.equal(snapshot.pipeline.acceleration.lastRecognitionProvider, 'webgpu');
     assert.equal(snapshot.candidates.selected.text, text);
     assert.ok(Math.abs(snapshot.candidates.selected.confidence - 80) < 1e-4);
     assert.equal(snapshot.candidates.fullCrop, null);
@@ -213,8 +246,89 @@ test('debug records quadrilaterals and calibrated confidence with raw multilingu
     assert.equal(h.backend.getLastDebugSnapshot(), null);
 });
 
-test('recognition threshold rejects a line without attempting transformed or whole-crop alternatives', async () => {
+test('a tiny empty crop gets exactly one Canvas retry, including when both passes are empty', async () => {
+    for (const recovered of [false, true]) {
+        const h = harness();
+        h.detections = [];
+        h.backend.setDebugEnabled(true);
+        h.detectorPlans.push(() => h.output([1, 1, 4, 8]), () => {
+            if (recovered) h.detections = [box()];
+            return h.output([1, 1, 4, 8]);
+        });
+        const source = 'data:image/png;base64,source';
+        assert.equal(await h.backend.recognize(source, PSM.AUTO), recovered ? 'A 日' : '');
+        assert.equal(h.events.filter(event => event === 'upscale').length, 1);
+        assert.equal(h.events.filter(event => event.startsWith('decode:')).length, 1);
+        const snapshot = h.backend.getLastDebugSnapshot();
+        assert.equal(snapshot.pipeline.detectorRuns, 2);
+        assert.equal(snapshot.pipeline.recognitionRuns, recovered ? 1 : 0);
+        assert.equal(snapshot.sourceImageDataUrl, recovered ? source : undefined);
+        assert.equal(snapshot.workingImageDataUrl, recovered ? 'data:image/png;base64,crop' : source);
+    }
+});
+
+test('a fragmented tiny strip keeps its original result unless the retry retains text and adds characters', async () => {
+    for (const [alternative, expected] of [['A臺日', 'A臺日'], ['臺臺臺', 'A\n日'], ['', 'A\n日'], [null, 'A\n日']]) {
+        const h = harness();
+        h.image = pixels(32, 180);
+        h.detections = [box(4, 2, 15, 35), box(4, 60, 15, 30)];
+        h.detectorPlans.push(() => h.output([1, 1, 4, 8]), () => {
+            if (alternative === null) throw new Error('retry failed');
+            h.detections = [box(16, 8, 60, 352)];
+            return h.output([1, 1, 4, 8]);
+        });
+        h.recognizerPlans.push(() => h.recognizedOutput('A'), () => h.recognizedOutput('日'), () => h.recognizedOutput(alternative));
+        assert.equal(await h.backend.recognize('data:image/png;base64,strip', PSM.AUTO), expected);
+        assert.equal(h.events.filter(event => event === 'upscale').length, 1);
+        assert.equal(h.events.filter(event => event === 'inference:detector').length, 2);
+        assert.ok(!h.events.includes('encode'), 'no debug PNG encoding during normal use');
+    }
+});
+
+test('eligibility uses physical crop bounds, parallel line positions, and sparse recognition', () => {
+    const line = (b, text) => ({ box: b, result: { text } });
+    const columns = [line(box(2, 5, 12, 24), 'あい'), line(box(25, 7, 12, 24), 'うえ')];
+    for (const [width, height] of [[48, 512], [512, 48]]) {
+        assert.equal(retryPolicy.canvasRetryReason({ width, height }, [], 0), 'empty');
+    }
+    for (const [width, height] of [[49, 512], [48, 513], [300, 300]]) {
+        assert.equal(retryPolicy.canvasRetryReason({ width, height }, [], 0), undefined);
+    }
+    assert.equal(retryPolicy.canvasRetryReason({ width: 40, height: 180 }, columns, 2), undefined);
+    assert.equal(retryPolicy.canvasRetryReason({ width: 40, height: 180 }, columns, 3), 'incomplete');
+    assert.equal(retryPolicy.canvasRetryReason({ width: 180, height: 40 }, [line(box(2, 5, 120, 10), 'AB')], 1), 'incomplete');
+    assert.equal(retryPolicy.canvasRetryReason({ width: 180, height: 40 }, [line(box(2, 5, 10, 12), 'A')], 1), undefined);
+    assert.equal(retryPolicy.canvasAddsText('テトさん結\nしよう', 'テトさん結婚しよう'), true);
+    assert.equal(retryPolicy.canvasAddsText('大事な\nのは\nコハ', '大事なのはコンテンツだろ？'), true);
+    assert.equal(retryPolicy.canvasAddsText('A\n日', 'A 日'), false);
+    assert.equal(retryPolicy.canvasAddsText('𠮷𠮷', '𠮷𠮷野'), true);
+});
+
+test('a failed retry records the attempted model runs and preserves a usable native result', async () => {
     const h = harness();
+    h.backend.setDebugEnabled(true);
+    h.image = pixels(32, 180);
+    h.detections = [box(4, 2, 15, 35), box(4, 60, 15, 30)];
+    h.recognizerPlans.push(() => h.recognizedOutput('A'), () => h.recognizedOutput('日'),
+        () => h.recognizedOutput('A'), () => { throw new Error('retry inference failed'); });
+    assert.equal(await h.backend.recognize('data:image/png;base64,source', PSM.AUTO), 'A\n日');
+    const { pipeline } = h.backend.getLastDebugSnapshot();
+    assert.equal(pipeline.detectorRuns, 2);
+    assert.equal(pipeline.recognitionRuns, 4);
+    assert.deepEqual(plain(pipeline.recovery), ['canvas-4x:incomplete:failed']);
+});
+
+test('a retry inference error surfaces if native OCR yielded no text', async () => {
+    const h = harness();
+    h.detections = [];
+    h.detectorPlans.push(() => h.output([1, 1, 4, 8]), () => { throw new Error('retry detector failed'); });
+    await assert.rejects(h.backend.recognize('data:image/png;base64,source', PSM.AUTO), /retry detector failed/);
+    assert.equal(h.events.filter(event => event === 'upscale').length, 1);
+});
+
+test('recognition threshold rejects a line in an ordinary crop after one attempt', async () => {
+    const h = harness();
+    h.image = pixels(96, 64);
     h.manifest.recognizer.score_threshold = 0.95;
     h.backend.setDebugEnabled(true);
     assert.equal(await h.backend.recognize('data:image/png;base64,low-confidence', PSM.AUTO), '');
@@ -301,7 +415,7 @@ test('failed local asset loading is retryable and init shares the subsequent cac
     assert.equal(h.inputs.length, 0);
     assert.deepEqual(h.initializations[0], [
         { key: 'detector', path: h.manifest.detector.model_path },
-        { key: 'recognizer', path: h.manifest.recognizer.model_path },
+        { key: 'recognizer', path: h.manifest.recognizer.model_path, outputClasses: h.manifest.recognizer.output_classes },
     ]);
 });
 

@@ -1,14 +1,10 @@
+import { FuriganaHandler, FuriganaType } from "../background/FuriganaHandler";
+import type { FuriganaToken } from "../interfaces/message";
 import { Settings } from "../interfaces/Storage";
 import { SpeechSynthesisHandler } from "./SpeechHandler";
 import { TTSWrapper } from "./TTSWrapper";
 
-type FloatingWindowConfig = {
-    html: string | undefined;
-    text: string | undefined;
-};
-
 type FloatingWindowState = {
-    html?: string;
     loading?: boolean;
     text?: string;
     title: string;
@@ -27,10 +23,6 @@ export class FloatingWindow {
     private static captureDepth = 0;
     private static captureVisibility = '';
     private static readonly speechHandler = new SpeechSynthesisHandler("ja-JP");
-
-    constructor(config: FloatingWindowConfig) {
-        FloatingWindow.showResult(config);
-    }
 
     public static hideForCapture(): () => void {
         if (this.captureDepth++ === 0) this.captureVisibility = this.floatingMessageEl?.style.visibility ?? '';
@@ -60,14 +52,37 @@ export class FloatingWindow {
         });
     }
 
-    public static showResult(config: FloatingWindowConfig) {
+    public static showResult(text: string | undefined): number {
         this.render({
-            html: config.html,
-            text: config.text,
-            title: config.text || config.html
-                ? "Recognized text:"
-                : "Failed to recognize text, please try again.",
+            text,
+            title: text ? "Recognized text:" : "Failed to recognize text, please try again.",
         });
+        return this.renderToken;
+    }
+
+    public static addFurigana(resultId: number, tokens: readonly FuriganaToken[], type: FuriganaType): void {
+        const container = this.textContainerEl;
+        if (resultId !== this.renderToken || !container?.isConnected || this.isLoading || type === FuriganaType.None) return;
+        // Keep the original result if the tokenizer dropped or changed any text.
+        if (tokens.map(token => token.surface).join('') !== this.currentText) return;
+
+        const content = document.createDocumentFragment();
+        let hasReading = false;
+        for (const { surface, reading } of tokens) {
+            if (!reading || reading === '*' || surface === '\n'
+                || (FuriganaHandler.isAllKana(surface) && FuriganaHandler.toKatakana(surface) === reading)) {
+                content.append(surface);
+                continue;
+            }
+
+            const ruby = document.createElement('ruby');
+            const rt = document.createElement('rt');
+            rt.textContent = type === FuriganaType.Hiragana ? FuriganaHandler.toHiragana(reading) : reading;
+            ruby.append(surface, rt);
+            content.append(ruby);
+            hasReading = true;
+        }
+        if (hasReading) container.replaceChildren(content);
     }
 
     private static render(state: FloatingWindowState) {
@@ -85,18 +100,10 @@ export class FloatingWindow {
         this.floatingMessageEl.style.opacity = '1';
         this.titleEl.innerText = state.title;
 
-        const hasVisibleText = Boolean(state.loading || state.text || state.html);
+        const hasVisibleText = Boolean(state.loading || state.text);
         this.textContainerEl.hidden = !hasVisibleText;
         this.textContainerEl.style.fontStyle = state.loading ? 'italic' : 'normal';
-        this.textContainerEl.style.padding = state.html ? '20px' : '10px';
-        this.textContainerEl.innerHTML = '';
-
-        if (state.html) {
-            this.textContainerEl.innerHTML = state.html;
-        }
-        else if (state.text) {
-            this.textContainerEl.innerText = state.text;
-        }
+        this.textContainerEl.textContent = state.text ?? '';
 
         if (state.loading) {
             this.textContainerEl.removeAttribute('data-testid');
@@ -180,6 +187,8 @@ export class FloatingWindow {
         textContainer.style.marginTop = '8px';
         textContainer.style.fontSize = '28px';
         textContainer.style.lineHeight = '1.4';
+        textContainer.style.padding = '10px';
+        textContainer.style.whiteSpace = 'pre-wrap';
 
         const buttonRow = document.createElement('div');
         buttonRow.style.display = 'none';

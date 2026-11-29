@@ -8,7 +8,7 @@ import { Settings } from "../interfaces/Storage";
 import { ClipboardHandler } from "./ClipboardHandler";
 import { FloatingWindow } from "./FloatingWindowHandler";
 import { TextProcessorHandler } from "./TextProcessorHandler";
-import { FuriganaHandler } from "../background/FuriganaHandler";
+import { FuriganaHandler, FuriganaType } from "../background/FuriganaHandler";
 
 console.debug('Content script loaded');
 
@@ -44,39 +44,29 @@ class SnippingTool {
         const screenshotHandler = new ScreenshotHandler(selection);
         try {
             console.debug(SnippingTool.logTag, "Capturing screen");
-            const [upscalingMethod, ocrBackend] = await Promise.all([
-                Settings.getUpscalingMode(),
-                Settings.getOcrBackend(),
-            ]);
+            const { backend: ocrBackend, upscale } = await Settings.getCaptureSettings();
 
             const restoreWindow = FloatingWindow.hideForCapture();
             let croppedDataURL: string;
             try {
-                croppedDataURL = await screenshotHandler.captureAndCrop(upscalingMethod);
+                croppedDataURL = await screenshotHandler.captureAndCrop(upscale, ocrBackend);
             } finally {
                 restoreWindow();
             }
             if (ocrBackend === 'paddleonnx') {
                 FloatingWindow.showStatus("Scanning text...");
             }
-            const recognizedText = await this.ocr.recognizeFromContent(croppedDataURL);
+            const recognizedText = await this.ocr.recognizeFromContent(croppedDataURL, ocrBackend);
             // Paddle's multilingual dictionary includes meaningful spaces. Keep
             // model output intact; Tesseract retains its existing Japanese cleanup.
             const outputText = ocrBackend === 'paddleonnx'
                 ? recognizedText
                 : TextProcessorHandler.removeSpaces(recognizedText);
-            let furigana: string | undefined;
-
+            const resultId = FloatingWindow.showResult(outputText);
+            void ClipboardHandler.copyText(outputText);
             if (outputText) {
-                try {
-                    furigana = await FuriganaHandler.generateFuriganaFromContent(outputText);
-                } catch (error) {
-                    console.warn(SnippingTool.logTag, 'Failed to generate furigana; continuing with plain text output', error);
-                }
+                void this.addFurigana(outputText, resultId);
             }
-
-            ClipboardHandler.copyText(outputText);
-            new FloatingWindow({ text: outputText, html: furigana });
             if (await Settings.getSaveOcrCrop()) {
                 console.debug(SnippingTool.logTag, "Saving Image");
                 this.saveHandler.downloadImage(croppedDataURL, 'snippet.png');
@@ -84,6 +74,17 @@ class SnippingTool {
         } catch (error) {
             console.error(SnippingTool.logTag, 'Failed when creating selection and performing OCR', error);
             FloatingWindow.showFailure();
+        }
+    }
+
+    private async addFurigana(text: string, resultId: number): Promise<void> {
+        try {
+            const type = await Settings.getFuriganaType();
+            if (type === FuriganaType.None) return;
+            const tokens = await FuriganaHandler.generateFuriganaFromContent(text);
+            FloatingWindow.addFurigana(resultId, tokens, type);
+        } catch (error) {
+            console.warn(SnippingTool.logTag, 'Failed to add furigana', error);
         }
     }
 }

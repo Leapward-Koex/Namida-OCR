@@ -1,0 +1,10 @@
+Namida's Kuromoji dictionary files in libs/kuromoji/ are adapted from the
+dictionary distributed by @leapward-koex/kuromoji, derived from Kuromoji.js
+and mecab-ipadic-2.7.0-20070801.
+
+Namida removes unused capacity and retains only surface and reading features
+for known words. The trie, candidate ordering and morphological costs still
+come from the original dictionary.
+
+See libs/kuromoji/LICENSE-2.0.txt and libs/kuromoji/NOTICE.md for the upstream
+license, copyright and redistribution notices.

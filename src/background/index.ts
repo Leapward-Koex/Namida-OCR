@@ -3,7 +3,7 @@ import { PSM } from "tesseract.js";
 import { NamidaMessage, NamidaMessageAction, NamidaOcrFromOffscreenData, NamidaOcrFromOffscreenResult, NamidaTensorflowUpscaleData, type NamidaOcrPreloadData } from "../interfaces/message";
 import { Upscaler } from "./Upscaler";
 import { Settings } from "../interfaces/Storage";
-import { FuriganaHandler } from "./FuriganaHandler";
+import { generateFurigana } from "./FuriganaTokenizer";
 import { BackgroundOcrService } from "namida-background-ocr-service";
 import type { OcrDebugSnapshot } from "./ocr/OcrDebugSnapshot";
 
@@ -103,7 +103,7 @@ runtime.onMessage.addListener((message, sender) => {
 
         case NamidaMessageAction.GenerateFurigana: {
             if (globalThis.XMLHttpRequest) {
-                return FuriganaHandler.generateFurigana(namidaMessage.data);
+                return generateFurigana(namidaMessage.data);
             }
             else {
                 return ensureOffscreenDocument().then(() => {
@@ -120,7 +120,7 @@ runtime.onMessage.addListener((message, sender) => {
             return Promise.all([
                 Settings.getOcrDebugArtifacts(),
                 Settings.getOcrModel(),
-                Settings.getOcrBackend(),
+                namidaMessage.backend ?? Settings.getOcrBackend(),
                 Settings.getPaddleOnnxGpuEnabled(),
             ]).then(([debugArtifactsEnabled, ocrModel, ocrBackend, paddleGpuEnabled]) => {
                 lastOcrDebugSnapshot = null;

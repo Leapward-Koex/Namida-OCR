@@ -20,13 +20,29 @@ export async function decodePaddleImage(dataUrl: string): Promise<RgbaImage> {
     }
 }
 
-export async function encodePaddleImage(image: RgbaImage): Promise<string> {
+function canvasFromPixels(image: RgbaImage) {
     const canvas = makeCanvas(image.width, image.height);
     const context = canvas.getContext('2d') as CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null;
-    if (!context) throw new Error('Unable to encode a PaddleOCR debug image');
+    if (!context) throw new Error('Unable to draw PaddleOCR pixels');
     const pixels = context.createImageData(image.width, image.height);
     pixels.data.set(image.data);
     context.putImageData(pixels, 0, 0);
+    return canvas;
+}
+
+export function upscalePaddleImage(image: RgbaImage): RgbaImage {
+    const source = canvasFromPixels(image);
+    const canvas = makeCanvas(image.width * 4, image.height * 4);
+    const context = canvas.getContext('2d') as CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null;
+    if (!context) throw new Error('Unable to upscale the PaddleOCR crop');
+    context.imageSmoothingEnabled = true;
+    context.imageSmoothingQuality = 'high';
+    context.drawImage(source, 0, 0, canvas.width, canvas.height);
+    return context.getImageData(0, 0, canvas.width, canvas.height);
+}
+
+export async function encodePaddleImage(image: RgbaImage): Promise<string> {
+    const canvas = canvasFromPixels(image);
     if ('toDataURL' in canvas) return canvas.toDataURL('image/png');
     const blob = await canvas.convertToBlob({ type: 'image/png' });
     return new Promise((resolve, reject) => {

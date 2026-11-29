@@ -18,9 +18,7 @@
   All OCR processing is done locally in your browser using bundled OCR assets. The default backend uses [Tesseract.js](https://github.com/naptha/tesseract.js), and the experimental `paddleonnx` backend uses bundled PaddleOCR ONNX models with `onnxruntime-web`. No external servers are involved.
 
 - **Snip & Upscale**  
-  By default, **Alt + Q** on windows and **Option + Q** on mac activates the snipping mode. The selected image region is then upscaled:
-  - **Linear Upscaling** (fast, basic)  
-  - **ESRGAN** (higher-quality AI-based upscaling)
+  Press **Alt + Q** on Windows or **Option + Q** on Mac to select a region. Tesseract uses the upscaling mode you choose. PaddleOCR starts at the captured resolution and can retry a tiny crop once with Canvas if the first scan looks incomplete or returns no text.
 
 - **Japanese Vertical Text Support**  
   Namida OCR includes trained data for Japanese vertical text recognition, making it ideal for reading manga, visual novels, or other sources with vertical text layout.
@@ -29,7 +27,7 @@
   Upon successful OCR, the recognized text is automatically copied to your clipboard so you can quickly paste it into a dictionary or translation tool.
 
 - **Furigana**  
-  Choose from either Hiragana or Katakana phonetic prnounciation of Kanji
+  Display Hiragana or Katakana readings using the bundled Kuromoji dictionary. Recognized text appears and is copied immediately, then readings are added to the floating result. With Furigana set to None, the extension skips dictionary loading and tokenization.
 
 - **Text-to-Speech (TTS)**  
   Namida OCR includes the option to speak the recognized text aloud using your browser’s TTS engine.  
@@ -50,8 +48,7 @@
    Click and drag to highlight the area you want to OCR.
 
 3. **Upscale & OCR**  
-   - Namida OCR upscales the snipped region using your chosen method (linear or ESRGAN).  
-   - Your selected OCR backend then recognizes the text locally.
+   Your selected OCR engine reads the region locally. PaddleOCR handles upscaling automatically.
 
 4. **Copy to Clipboard**  
    The recognized text is automatically copied to your clipboard. You can then paste it into any dictionary, translation app, or text editor.
@@ -67,8 +64,7 @@
   - **Katakana** – Displays katakana above kanji
 
 - **Upscaling Mode**  
-  - **Linear** – Uses basic canvas scaling (faster but lower quality).  
-  - **ESRGAN** – AI-based upscaling for sharper text.
+  Tesseract offers None, Canvas (4×), and AI (ESRGAN 2×). Selecting PaddleOCR locks upscaling to automatic. Switching back to Tesseract restores your saved choice.
 
 - **OCR Backend**
   - **Tesseract** – Faster, but usually less accurate.
@@ -144,7 +140,8 @@ Each browser writes a `summary.json` with the checks, browser version and archiv
 - You can still choose the default OCR backend at build time with `NAMIDA_OCR_BACKEND` or `webpack --env ocr_backend=...`.
 - Available build-time backends are `tesseract`, experimental `scribejs`, and experimental `paddleonnx`.
 - `paddleonnx` uses bundled local assets under `models/paddleocr/` plus matching `onnxruntime-web` JSEP/WASM assets in a dedicated extension worker. WebGPU device loss, provider errors and timeouts terminate the entire worker before retrying once in a fresh CPU worker. This keeps hung ORT state out of the retry. WebNN is excluded because the bundled dynamic models are not validated for that provider.
-- Chromium/Edge create this worker from the offscreen document; Firefox creates it from its background document. ONNX proxy workers and WASM threads are disabled; the extension does not require cross-origin isolation. CPU inference remains off the hosting document's event loop. GPU initialization permits 20 seconds per requested model, GPU runs 15 seconds, and CPU commands 120 seconds before terminating their worker.
+- With GPU support enabled, Firefox can recognize snips on CPU (WASM) while a separate worker warms WebGPU. Both workers briefly hold the bundled models. Capture uses CPU-backed canvases so that copying and encoding a crop can proceed during shader compilation. The GPU first runs a small detector input and two recognition widths to prepare kernels for both aligned and partial tiles. Firefox then switches between snips and releases the startup CPU worker. Full graph optimizations and the default tensor layout favor warm throughput. Other crop shapes can still require additional GPU pipelines.
+- Chromium and Edge host OCR in the offscreen document. Firefox uses its background document. Each inference worker owns its ONNX Runtime instance. CPU inference runs on a single WASM thread inside the worker. GPU initialization allows 20 seconds per requested model, foreground GPU runs allow 15 seconds, and CPU commands allow 120 seconds before the supervisor terminates the worker.
 - AI upscaling loads its local model only on the first AI request. Canvas/None and opening settings do not initialize it. Input/output tensors are disposed after each AI request; model weights remain cached for reuse.
 - Paddle source bundles keep their generated `manifest.json`, but builds publish it as `libs/paddleocr/paddleocr-manifest.json` so Chrome Web Store packages contain only the root extension `manifest.json`.
 - Chromium builds package the PP-OCRv6 `medium_det` + `medium_rec` bundle by default, while Firefox builds package the smaller PP-OCRv6 `small_det` + `medium_rec` `mobile_det_server_rec` mixed bundle by default to stay under Firefox add-on size limits.
@@ -161,7 +158,9 @@ Each browser writes a `summary.json` with the checks, browser version and archiv
 
 ### PaddleOCR implementation
 
-The normal path follows the pinned PaddleX detector/recognizer pipeline: BGR image preparation, one detector pass, DB quadrilateral extraction, cubic perspective rectification with tall-line rotation, one recognition pass per region, and greedy CTC decoding. Recognition uses height 48, a base width of 320 expanded up to 3200, and zero padding after normalization. Confidence comes directly from model probabilities; decoded characters, punctuation, and spaces are preserved. There are no language penalties, character substitutions, projection splits, or recognition retries.
+Each pass follows the pinned PaddleX detector/recognizer pipeline with BGR image preparation, DB quadrilateral extraction, cubic perspective rectification with tall-line rotation, one recognition pass per region, and greedy CTC decoding. Recognition uses height 48, a base width of 320 expanded up to 3200, and zero padding after normalization. Confidence comes directly from model probabilities. The selected result preserves decoded characters, punctuation, and spaces.
+
+PaddleOCR first reads the captured pixels. A crop with a short side of at most 48 pixels and a long side of at most 512 pixels qualifies for one 4× Canvas retry when recognition is empty or a detected line was dropped. In a strip at least three times as long as it is wide (in either orientation), fragments along the same row or column and unusually few characters for a detected line also qualify. The retry must add non-whitespace characters and retain at least 75% of the original non-whitespace characters in order to replace the first result.
 
 The detector uses the pinned standalone PaddleX PP-OCRv6 policy of `960/max`, stride 32, with a separate 1536-pixel browser ceiling for overrides. Bundled export settings supply threshold `0.2`, box score `0.45`, unclip ratio `1.4`, and at most 3000 contour candidates. Reading order is a separate geometry-based policy: horizontal rows or Japanese columns from right to left. Optional document-orientation and layout models are not bundled.
 

@@ -1,4 +1,5 @@
 import { PSM } from "tesseract.js"
+import type { OcrBackendKind } from './Storage';
 
 export enum NamidaMessageAction {
     SnipPage,
@@ -21,6 +22,13 @@ export enum NamidaMessageAction {
 export interface NamidaMessage {
     action: NamidaMessageAction,
     data: any
+    /** Recognition requests from a snip carry the engine used to prepare its pixels. */
+    backend?: OcrBackendKind
+}
+
+export interface FuriganaToken {
+    surface: string;
+    reading: string | null;
 }
 
 export interface NamidaOcrRuntimeSettings {

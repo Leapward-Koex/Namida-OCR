@@ -9,6 +9,10 @@ export function describePaddleAcceleration(status: PaddleAccelerationStatus | nu
     let text: string;
     if (status.state === 'failed') {
         text = 'OCR could not start or finish.';
+    } else if (status.gpuWarming) {
+        text = status.provider === 'wasm'
+            ? 'Using CPU (WASM) for snips while WebGPU warms up.'
+            : 'Preparing CPU (WASM) for snips while WebGPU warms up.';
     } else if (status.state === 'idle') {
         text = status.requestedGpu ? 'GPU will be checked on the next scan.' : 'CPU (WASM) will be used on the next scan.';
     } else if (status.state === 'initializing') {

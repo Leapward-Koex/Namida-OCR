@@ -3,25 +3,35 @@ import type { PaddleAccelerationStatus, PaddleModelOutput } from './PaddleWorker
 import { PSM } from 'tesseract.js';
 import type { OcrBackend } from './OcrBackend';
 import { PaddleOnnxRuntime } from './PaddleOnnxRuntime';
+import { PaddleFirefoxRuntime } from './PaddleFirefoxRuntime';
 import { assertDetectionTensor, assertRecognitionTensor } from './PaddleOnnxModelContract';
 import {
     prepareDetectorInput, prepareRecognizerInput, decodeCtcProbabilities,
-    type PaddleModelManifest, type CtcResult, type PreparedModelInput,
+    type PaddleModelManifest, type CtcResult, type PreparedModelInput, type RgbaImage,
 } from './PaddleModelPipeline';
 import { postProcessDb, type DbBox } from './PaddleDbPostProcess';
 import { rectifyTextLine } from './PaddleCropGeometry';
-import { decodePaddleImage, encodePaddleImage } from './PaddleImage';
+import { decodePaddleImage, encodePaddleImage, upscalePaddleImage } from './PaddleImage';
+import { canvasAddsText, canvasRetryReason, type PaddleLine } from './PaddleCanvasRetry';
 import { orderTextRegions, regionBounds } from './PaddleReadingOrder';
 import type { OcrDebugCandidateSnapshot, OcrDebugCropSnapshot, OcrDebugSnapshot } from './OcrDebugSnapshot';
 
 const MANIFEST_PATH = 'libs/paddleocr/paddleocr-manifest.json';
+
+function bundledModels(manifest: PaddleModelManifest) {
+    return [
+        { key: 'detector', path: manifest.detector.model_path },
+        { key: 'recognizer', path: manifest.recognizer.model_path, outputClasses: manifest.recognizer.output_classes },
+    ];
+}
 
 /** Local PP-OCRv6: detector -> DB quadrilaterals -> rectified lines -> greedy CTC.
  * Optional upstream document/orientation models are not part of the bundled pair.
  * Layout and recovery must not silently change the model's input/output contract.
  */
 export class PaddleOnnxOcrBackend implements OcrBackend {
-    private static readonly onnx = new PaddleOnnxRuntime();
+    private static readonly onnx = !__NAMIDA_PADDLE_ONNX_DISABLE_WASM_FALLBACK__
+        && runtime.getURL('').startsWith('moz-extension:') ? new PaddleFirefoxRuntime() : new PaddleOnnxRuntime();
     private static manifestPromise: Promise<PaddleModelManifest> | null = null;
     private static dictionaryPromise: Promise<string[]> | null = null;
     private static queue: Promise<void> = Promise.resolve();
@@ -33,10 +43,7 @@ export class PaddleOnnxOcrBackend implements OcrBackend {
             const manifest = await this.getManifest();
             await Promise.all([
                 this.getDictionary(),
-                PaddleOnnxOcrBackend.onnx.initialize([
-                    { key: 'detector', path: manifest.detector.model_path },
-                    { key: 'recognizer', path: manifest.recognizer.model_path },
-                ]),
+                PaddleOnnxOcrBackend.onnx.initialize(bundledModels(manifest)),
             ]);
         });
     }
@@ -64,7 +71,13 @@ export class PaddleOnnxOcrBackend implements OcrBackend {
 
     public recognize(dataUrl: string, pageSegMode: PSM): Promise<string> {
         // One request owns both shared sessions through its complete pipeline.
-        return PaddleOnnxOcrBackend.enqueue(() => this.recognizeImage(dataUrl, pageSegMode));
+        return PaddleOnnxOcrBackend.enqueue(async () => {
+            this.lastDebugSnapshot = null;
+            const startedAt = performance.now();
+            const manifest = await this.getManifest();
+            return PaddleOnnxOcrBackend.onnx.withRecognition(bundledModels(manifest),
+                () => this.recognizeImage(dataUrl, pageSegMode, manifest, startedAt));
+        });
     }
 
     private static enqueue<T>(operation: () => Promise<T>): Promise<T> {
@@ -73,30 +86,79 @@ export class PaddleOnnxOcrBackend implements OcrBackend {
         return job;
     }
 
-    private async recognizeImage(dataUrl: string, pageSegMode: PSM): Promise<string> {
-        this.lastDebugSnapshot = null;
-        const startedAt = performance.now();
+    private async recognizeImage(dataUrl: string, pageSegMode: PSM, manifest: PaddleModelManifest, startedAt: number): Promise<string> {
         const debug = this.debugEnabled;
-        const [manifest, dictionary, image] = await Promise.all([
-            this.getManifest(), this.getDictionary(), decodePaddleImage(dataUrl),
-        ]);
+        const [dictionary, image] = await Promise.all([this.getDictionary(), decodePaddleImage(dataUrl)]);
+        const runs = { detectorRuns: 0, recognitionRuns: 0 };
+        const native = await this.recognizePass(image, pageSegMode, manifest, dictionary, debug, runs);
+        const reason = canvasRetryReason(image, native.lines, native.detected);
+        let selected = native;
+        let selectedImage = image;
+        const recovery: string[] = [];
+        if (reason) {
+            try {
+                const scaled = upscalePaddleImage(image);
+                const retry = await this.recognizePass(scaled, pageSegMode, manifest, dictionary, debug, runs);
+                if (canvasAddsText(native.text, retry.text)) {
+                    selected = retry;
+                    selectedImage = scaled;
+                }
+                recovery.push(`canvas-4x:${reason}:${selected === retry ? 'accepted' : 'kept-native'}`);
+                console.debug('[PaddleOnnxOcrBackend] Canvas retry', recovery[0]);
+            } catch (error) {
+                if (!native.text.trim()) throw error;
+                recovery.push(`canvas-4x:${reason}:failed`);
+                console.warn('[PaddleOnnxOcrBackend] Canvas retry failed, keeping native text', error);
+            }
+        }
+        if (debug && this.debugEnabled) {
+            const tokens = selected.lines.flatMap(line => line.result.tokens);
+            // This snapshot belongs to the completed snip, before a ready GPU can take over.
+            const acceleration = this.getAccelerationStatus();
+            acceleration.lastRecognitionProvider = acceleration.provider ?? undefined;
+            const candidate = selected.text.length ? debugCandidate('detected-lines', {
+                text: selected.text, tokens,
+                confidence: tokens.reduce((sum, token) => sum + token.confidence, 0) / Math.max(1, tokens.length),
+            }) : null;
+            this.lastDebugSnapshot = {
+                schemaVersion: 2, backend: 'paddleonnx', createdAt: new Date().toISOString(), pageSegMode,
+                workingImageDataUrl: selected === native ? dataUrl : await encodePaddleImage(selectedImage),
+                ...(selected === native ? {} : { sourceImageDataUrl: dataUrl }),
+                candidates: { detected: candidate, selected: candidate, fullCrop: null, projected: null },
+                detectedGroups: selected.debugGroups, projectedGroups: [], fullCrop: null,
+                pipeline: {
+                    modelVariant: manifest.variant, direction: selected.direction,
+                    detectorInputShape: selected.detectorShape,
+                    detectorParameters: { ...manifest.detector }, recognitionParameters: { ...manifest.recognizer },
+                    ...runs, recovery, elapsedMs: performance.now() - startedAt,
+                    acceleration,
+                },
+            };
+        }
+        return selected.text;
+    }
+
+    private async recognizePass(
+        image: RgbaImage, pageSegMode: PSM, manifest: PaddleModelManifest, dictionary: string[],
+        debug: boolean, runs: { detectorRuns: number; recognitionRuns: number },
+    ) {
         const detectorInput = prepareDetectorInput(image, manifest.detector);
+        runs.detectorRuns++;
         const boxes = await this.detect(detectorInput, manifest);
         const layout = orderTextRegions(boxes,
             pageSegMode === PSM.SINGLE_BLOCK_VERT_TEXT ? 'vertical'
                 : pageSegMode === PSM.SINGLE_BLOCK ? 'horizontal' : undefined);
-        const recognized: CtcResult[] = [];
+        const lines: PaddleLine[] = [];
         const debugGroups: OcrDebugCropSnapshot[] = [];
-        let recognitionRuns = 0;
 
         for (const [index, box] of layout.regions.entries()) {
             const crop = rectifyTextLine(image, box.points);
             if (!crop.width || !crop.height) continue;
             const input = prepareRecognizerInput(crop, manifest.recognizer);
+            runs.recognitionRuns++;
             const result = await this.recognizeLine(input, manifest, dictionary);
-            recognitionRuns += 1;
             const accepted = result.text.length > 0 && result.confidence >= manifest.recognizer.score_threshold;
-            if (accepted) recognized.push(result);
+            if (accepted) lines.push({ box, result });
             if (debug) {
                 const id = `line-${index}`;
                 const candidate = debugCandidate(id, result);
@@ -114,33 +176,10 @@ export class PaddleOnnxOcrBackend implements OcrBackend {
             }
         }
 
-        const text = recognized.map(line => line.text).join('\n');
-        if (debug && this.debugEnabled) {
-            const tokens = recognized.flatMap(line => line.tokens);
-            const selected = text.length ? debugCandidate('detected-lines', {
-                text, tokens,
-                confidence: tokens.reduce((sum, token) => sum + token.confidence, 0) / Math.max(1, tokens.length),
-            }) : null;
-            this.lastDebugSnapshot = {
-                schemaVersion: 2, backend: 'paddleonnx', createdAt: new Date().toISOString(), pageSegMode,
-                workingImageDataUrl: dataUrl,
-                candidates: { detected: selected, selected, fullCrop: null, projected: null },
-                detectedGroups: debugGroups, projectedGroups: [], fullCrop: null,
-                pipeline: {
-                    modelVariant: manifest.variant, direction: layout.direction,
-                    detectorInputShape: detectorInput.dims,
-                    detectorParameters: { ...manifest.detector }, recognitionParameters: { ...manifest.recognizer },
-                    detectorRuns: 1, recognitionRuns,
-                    elapsedMs: performance.now() - startedAt, recovery: [],
-                    acceleration: this.getAccelerationStatus(),
-                },
-            };
-        }
-        console.debug('[PaddleOnnxOcrBackend]', 'Recognized detected text lines', {
-            detected: boxes.length, recognized: recognized.length, direction: layout.direction,
-            elapsedMs: Math.round(performance.now() - startedAt),
-        });
-        return text;
+        return {
+            text: lines.map(line => line.result.text).join('\n'), lines, detected: boxes.length,
+            direction: layout.direction, detectorShape: detectorInput.dims, debugGroups,
+        };
     }
 
     private detect(input: PreparedModelInput, manifest: PaddleModelManifest): Promise<DbBox[]> {

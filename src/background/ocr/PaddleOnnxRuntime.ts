@@ -6,6 +6,7 @@ import type {
 
 const GPU_INIT_TIMEOUT_MS = 20_000;
 const GPU_RUN_TIMEOUT_MS = 15_000;
+const GPU_WARMUP_TIMEOUT_MS = 120_000;
 const CPU_TIMEOUT_MS = 120_000;
 const DISABLE_WASM_FALLBACK = __NAMIDA_PADDLE_ONNX_DISABLE_WASM_FALLBACK__;
 type Command = PaddleWorkerRequest extends infer R ? R extends { id: number } ? Omit<R, 'id'> : never : never;
@@ -37,6 +38,10 @@ export class PaddleOnnxRuntime {
         sessionKeys: [], successfulInferences: 0, wasmFallbackDisabled: DISABLE_WASM_FALLBACK,
     };
 
+    constructor(requestedGpu = true) {
+        this.status.requestedGpu = requestedGpu;
+    }
+
     public getStatus(): PaddleAccelerationStatus {
         return { ...this.status, adapter: this.status.adapter ? { ...this.status.adapter } : undefined,
             sessionKeys: [...this.status.sessionKeys] };
@@ -50,6 +55,33 @@ export class PaddleOnnxRuntime {
         });
     }
 
+    public async withRecognition<T>(_models: PaddleWorkerModel[], operation: () => Promise<T>): Promise<T> {
+        const result = await operation();
+        this.status.lastRecognitionProvider = this.status.provider ?? undefined;
+        return result;
+    }
+
+    /** Runs exclusively on a new, unpublished GPU runtime. The foreground WASM
+     * worker already provides recovery while this separate realm is compiling. */
+    public async warmup(probes: Array<{
+        model: PaddleWorkerModel; inputs: PaddleModelInput[]; validate: (output: PaddleModelOutput) => void;
+    }>): Promise<void> {
+        const models = probes.map(({ model }) => model);
+        this.registerModels(models);
+        const context = this.createWorker();
+        await this.prepare(context, models);
+        for (const { model, inputs, validate } of probes) {
+            for (const input of inputs) {
+                validate(await this.runInWorker(context, model.key, model.path, input, GPU_WARMUP_TIMEOUT_MS));
+            }
+        }
+    }
+
+    /** Only the owner of an unpublished warmup worker can cancel its pending work. */
+    public cancelWarmup(): void {
+        this.retire(new Error('WebGPU warmup cancelled.'));
+    }
+
     public run(key: string, modelPath: string, input: PaddleModelInput): Promise<PaddleModelOutput> {
         const snapshot = { data: new Float32Array(input.data), dims: [...input.dims] };
         return this.enqueue(async () => {
@@ -57,15 +89,19 @@ export class PaddleOnnxRuntime {
             this.registerModels(models);
             return this.withRecovery(async context => {
                 await this.prepare(context, models);
-                this.status.state = 'running';
-                // Keep the input buffer here: a transfer would detach it before a CPU retry.
-                const reply = await this.rpc(context, { type: 'run', key, modelPath, input: snapshot });
-                if (reply.type !== 'result') throw new RuntimeFailure('Unexpected ONNX worker response.', 'provider', context.provider);
-                this.status.state = 'ready';
-                this.status.lastError = undefined;
-                return reply.output;
+                return this.runInWorker(context, key, modelPath, snapshot);
             });
         });
+    }
+
+    private async runInWorker(context: WorkerContext, key: string, modelPath: string, input: PaddleModelInput, timeoutMs?: number): Promise<PaddleModelOutput> {
+        this.status.state = 'running';
+        // Keep the input buffer here: a transfer would detach it before a CPU retry.
+        const reply = await this.rpc(context, { type: 'run', key, modelPath, input }, timeoutMs);
+        if (reply.type !== 'result') throw new RuntimeFailure('Unexpected ONNX worker response.', 'provider', context.provider);
+        this.status.state = 'ready';
+        this.status.lastError = undefined;
+        return reply.output;
     }
 
     public setGpuEnabled(enabled: boolean): Promise<void> {
@@ -178,11 +214,11 @@ export class PaddleOnnxRuntime {
         this.status.lastError = undefined;
     }
 
-    private rpc(context: WorkerContext, command: Command): Promise<Reply> {
+    private rpc(context: WorkerContext, command: Command, timeoutMs?: number): Promise<Reply> {
         if (this.context !== context) return Promise.reject(new RuntimeFailure('ONNX worker was retired.', 'provider', context.provider));
         const id = ++this.nextId;
-        const timeout = context.provider === 'wasm' ? CPU_TIMEOUT_MS
-            : command.type === 'init' ? GPU_INIT_TIMEOUT_MS * Math.max(1, command.models?.length ?? 0) : GPU_RUN_TIMEOUT_MS;
+        const timeout = timeoutMs ?? (context.provider === 'wasm' ? CPU_TIMEOUT_MS
+            : command.type === 'init' ? GPU_INIT_TIMEOUT_MS * Math.max(1, command.models?.length ?? 0) : GPU_RUN_TIMEOUT_MS);
         return new Promise((resolve, reject) => {
             const timer = setTimeout(() => this.failWorker(context, new RuntimeFailure(
                 'Timed out ' + (command.type === 'init' ? 'initializing' : 'running') + ' ONNX ' + context.provider + ' worker after ' + timeout + ' ms.',
@@ -238,5 +274,6 @@ export class PaddleOnnxRuntime {
         this.status.state = 'idle';
         this.status.fallbackReason = undefined;
         this.status.lastError = undefined;
+        this.status.lastRecognitionProvider = undefined;
     }
 }

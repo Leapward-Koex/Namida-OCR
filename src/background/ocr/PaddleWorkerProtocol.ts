@@ -21,6 +21,7 @@ export interface PaddleModelOutput extends PaddleModelInput {
 export interface PaddleWorkerModel {
     key: string;
     path: string;
+    outputClasses?: number;
 }
 
 /** Provider names describe session configuration, not every operator's execution location. */
@@ -42,6 +43,8 @@ export interface PaddleAccelerationStatus {
     sessionKeys: string[];
     successfulInferences: number;
     wasmFallbackDisabled: boolean;
+    gpuWarming?: boolean;
+    lastRecognitionProvider?: PaddleExecutionProvider;
 }
 
 export type PaddleWorkerRequest = {

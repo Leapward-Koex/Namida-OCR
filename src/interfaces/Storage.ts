@@ -160,9 +160,12 @@ export class Settings {
         return this.getFuriganaTypeString((values[StorageKey.FuriganaType] as string | undefined));
     }
 
-    public static async getUpscalingMode() {
-        const values = await readSyncStorage(StorageKey.UpscalingMode);
-        return this.getUpscalingModeFromString((values[StorageKey.UpscalingMode] as string | undefined));
+    public static async getCaptureSettings() {
+        const values = await readSyncStorage([StorageKey.OcrBackend, StorageKey.UpscalingMode]);
+        const backend = normalizeOcrBackendKind((values[StorageKey.OcrBackend] as string | undefined) ?? DEFAULT_OCR_BACKEND);
+        const upscale = backend === 'paddleonnx' ? UpscaleMethod.None
+            : this.getUpscalingModeFromString(values[StorageKey.UpscalingMode] as string | undefined);
+        return { backend, upscale };
     }
 
     public static async getOcrBackend() {

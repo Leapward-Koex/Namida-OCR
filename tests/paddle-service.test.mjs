@@ -218,6 +218,13 @@ test('GPU retry is offered for fallback, with preference changes distinguished f
     assert.equal(describe({ ...status, requestedGpu: false, fallbackReason: undefined }, false).retryAvailable, false);
 });
 
+test('the popup distinguishes CPU snips during GPU warmup from a failed GPU attempt', () => {
+    const warming = { requestedGpu: true, state: 'ready', provider: 'wasm', gpuWarming: true };
+    assert.match(describe(warming, true).text, /Using CPU \(WASM\).*while WebGPU warms up/);
+    assert.equal(describe(warming, true).retryAvailable, false);
+    assert.match(describe({ ...warming, provider: null, state: 'initializing' }, true).text, /Preparing CPU/);
+});
+
 test('initializing and failed GPU states remain distinct from a working provider', () => {
     assert.match(describe({ requestedGpu: true, state: 'initializing' }, true).text, /Checking GPU/);
     const failure = describe({ requestedGpu: true, state: 'failed', provider: 'webgpu', lastError: 'GPU lost' }, true);
@@ -257,7 +264,7 @@ function backgroundHarness({ hasDocument = false, direct = false, backend = 'pad
             async getOcrBackend() { return backend; },
             async getPaddleOnnxGpuEnabled() { return false; },
         } },
-        './FuriganaHandler': { FuriganaHandler: {} },
+        './FuriganaTokenizer': {},
         'namida-background-ocr-service': { BackgroundOcrService: service },
     }, {
         console: { log() {}, debug() {}, error() {} },
@@ -272,8 +279,16 @@ function backgroundHarness({ hasDocument = false, direct = false, backend = 'pad
             },
         } },
     });
-    return { dispatch: (action, data) => listener({ action, data }, {}), sent, calls, initializations, status, snapshot };
+    return { dispatch: (action, data, backend) => listener({ action, data, backend }, {}), sent, calls, initializations, status, snapshot };
 }
+
+test('a snip uses its captured engine if the popup switches during capture', async () => {
+    const h = backgroundHarness({ direct: true, backend: 'tesseract' });
+    await h.dispatch(actions.RecognizeImage, 'native-pixels', 'paddleonnx');
+    const args = h.calls.find(Array.isArray);
+    assert.equal(args[1], '3');
+    assert.equal(args[3].backend, 'paddleonnx');
+});
 
 test('Paddle preload shares offscreen creation across simultaneous snips and recognition', async () => {
     let creations = 0;
@@ -343,7 +358,7 @@ test('offscreen recognition passes settings and debug capture in one service cal
     load('offscreen/index.ts', {
         'webextension-polyfill': { runtime: { onMessage: { addListener(callback) { listener = callback; } } } },
         '../interfaces/message': messageModule,
-        '../background/FuriganaHandler': { FuriganaHandler: {} },
+        '../background/FuriganaTokenizer': {},
         '../background/ocr/OcrService': { OcrService: {
             async init(...args) { calls.push(args); },
             async recognizeWithDebug(...args) { calls.push(args); return result; },

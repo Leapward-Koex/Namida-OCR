@@ -175,6 +175,26 @@ test('repeated matching initialization adds cached models and rejects contradict
     assert.equal(h.response(changed).error.kind, 'input');
 });
 
+test('both models use full graph optimizations and the default provider layout in every browser', async () => {
+    for (const origin of ['moz-extension://local', 'chrome-extension://local']) {
+        for (const provider of ['webgpu', 'wasm']) {
+            const h = harness({ origin });
+            const id = h.initialize(provider, [
+                { key: 'detector', path: 'detection/model.onnx' },
+                { key: 'recognizer', path: 'recognition/model.onnx' },
+            ]);
+            await flush();
+            assert.equal(h.response(id).type, 'initialized');
+            assert.equal(h.creations.length, 2);
+            for (const { options } of h.creations) {
+                assert.equal(options.executionProviders[0].name, provider);
+                assert.equal(options.executionProviders[0].preferredLayout, undefined);
+                assert.equal(options.graphOptimizationLevel, 'all');
+            }
+        }
+    }
+});
+
 test('null, absent, and software adapters fail before model loading', async () => {
     for (const options of [{ gpu: false }, { adapter: null }, { adapter: { isFallbackAdapter: true } },
         { adapter: { info: { isFallbackAdapter: true } } }, { adapter: { info: { description: 'Google SwiftShader' } } }]) {

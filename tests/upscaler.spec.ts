@@ -2,6 +2,34 @@ import { writeFile } from 'node:fs/promises';
 import { expect, test } from './extension.fixtures';
 import { NamidaMessageAction } from '../src/interfaces/message';
 
+test('Paddle locks upscaling and preserves the Tesseract preference across popup reloads', async ({ page, serviceWorker, extensionId }) => {
+    test.skip(process.env.NAMIDA_TEST_OCR_BACKEND === 'scribejs', 'Scribe-only builds do not expose Paddle.');
+    await serviceWorker.evaluate(() => chrome.storage.sync.set({ OcrBackend: 'tesseract' }));
+    await page.goto(`chrome-extension://${extensionId}/ui/popup.html`);
+    const backend = page.getByLabel('OCR Backend');
+    const mode = page.locator('#upscaling-mode');
+    const policy = page.getByText('PaddleOCR scans at the original size.', { exact: false });
+    await expect(mode).toBeEnabled();
+    await expect(mode).toHaveValue('canvas');
+    await expect(policy).toBeHidden();
+    await mode.selectOption('tensorflow');
+    await backend.selectOption('paddleonnx');
+    await expect(mode).toBeHidden();
+    await expect(mode).toBeDisabled();
+    await expect(policy).toBeVisible();
+    await expect.poll(() => serviceWorker.evaluate(() => chrome.storage.sync.get(['OcrBackend', 'UpscalingMode']))).toEqual({
+        OcrBackend: 'paddleonnx', UpscalingMode: 'tensorflow',
+    });
+    await page.reload();
+    await expect(policy).toBeVisible();
+    await expect(mode).toBeHidden();
+    await expect(mode).toBeDisabled();
+    await backend.selectOption('tesseract');
+    await expect(mode).toBeVisible();
+    await expect(mode).toBeEnabled();
+    await expect(mode).toHaveValue('tensorflow');
+});
+
 // Run through the normal Chromium extension fixtures with --workers 5 or more.
 // The model and its shards must load from the extension even when offline.
 test('AI upscaling uses one bundled model for repeated offline requests', async ({ context, page, serviceWorker, extensionId }, testInfo) => {

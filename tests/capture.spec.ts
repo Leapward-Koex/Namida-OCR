@@ -8,7 +8,7 @@ test('captures clean pixels without the snip overlay, OCR status, or previous re
             OcrBackend: 'paddleonnx',
             OcrModel: 'jpn',
             OcrDebugArtifacts: false,
-            UpscalingMode: 'none',
+            UpscalingMode: 'tensorflow', // Paddle always sends native pixels even with a saved AI preference.
             FuriganaType: 'none',
             SaveOcrCrop: false,
             ShowSpeakButton: false,

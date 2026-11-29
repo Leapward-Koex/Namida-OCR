@@ -14,12 +14,15 @@ export function assertRecognitionTensor(
     tensor: TensorData | undefined,
     dictionary: readonly string[],
 ): asserts tensor is Float32TensorData {
+    assertRecognitionClassCount(tensor, dictionary.length + 1);
+}
+
+export function assertRecognitionClassCount(tensor: TensorData | undefined, expectedClasses: number): asserts tensor is Float32TensorData {
     assertFloat32Tensor(tensor, 'recognizer', 3);
-    const expectedClasses = dictionary.length + 1;
     if (tensor.dims[0] !== 1 || tensor.dims[2] !== expectedClasses) {
         throw contractError(
             'recognizer',
-            `expected shape [1, T, ${expectedClasses}] (${dictionary.length} dictionary entries plus CTC blank), `
+            `expected shape [1, T, ${expectedClasses}] (${expectedClasses - 1} dictionary entries plus CTC blank), `
                 + `received [${tensor.dims.join(', ')}]`,
         );
     }

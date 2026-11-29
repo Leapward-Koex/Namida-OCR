@@ -4,6 +4,12 @@ const zlib = require('zlib');
 const webpack = require('webpack');
 const CopyPlugin = require('copy-webpack-plugin');
 const { createBuildInfo } = require('./scripts/build-info.cjs');
+const {
+    compactKuromojiDictionary,
+    KUROMOJI_DICTIONARY_DIRECTORY,
+    KUROMOJI_DICTIONARY_FILES,
+    KUROMOJI_PACKAGE_DIRECTORY,
+} = require('./scripts/compact-kuromoji-dictionary.cjs');
 
 function getBundledLanguagePatterns() {
     const langDirectory = path.resolve(__dirname, 'lang');
@@ -216,7 +222,10 @@ module.exports = (env = {}) => {
                         to: 'libs/paddleocr/paddleocr-manifest.json',
                     },
                     { from: 'node_modules/@upscalerjs/esrgan-medium/models/x2', to: 'libs/tensorflow/x2' },
-                    { from: 'node_modules/@leapward-koex/kuromoji/dict_extension_spoofed', to: 'libs/kuromoji' },
+                    ...['LICENSE-2.0.txt', 'NOTICE.md'].map(filename => ({
+                        from: path.join(KUROMOJI_PACKAGE_DIRECTORY, filename),
+                        to: 'libs/kuromoji/' + filename,
+                    })),
                     {
                         from: 'assets/', to: 'assets/', globOptions: {
                             ignore: [
@@ -229,6 +238,25 @@ module.exports = (env = {}) => {
 
                 ],
             }),
+            {
+                apply: (compiler) => {
+                    const pluginName = 'CompactKuromojiDictionary';
+                    compiler.hooks.thisCompilation.tap(pluginName, compilation => {
+                        for (const filename of KUROMOJI_DICTIONARY_FILES) {
+                            compilation.fileDependencies.add(path.join(KUROMOJI_DICTIONARY_DIRECTORY, filename));
+                        }
+                        compilation.hooks.processAssets.tap({
+                            name: pluginName,
+                            stage: webpack.Compilation.PROCESS_ASSETS_STAGE_ADDITIONAL,
+                        }, () => {
+                            for (const [filename, dictionary] of compactKuromojiDictionary()) {
+                                // Keep the store-compatible .zg filenames used by the extension.
+                                compilation.emitAsset('libs/kuromoji/' + filename, new webpack.sources.RawSource(dictionary));
+                            }
+                        });
+                    });
+                },
+            },
             {
                 apply: (compiler) => {
                     compiler.hooks.thisCompilation.tap('GenerateManifestPlugin', (compilation) => {

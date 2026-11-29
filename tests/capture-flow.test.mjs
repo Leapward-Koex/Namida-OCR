@@ -20,6 +20,29 @@ async function flush() {
     for (let index = 0; index < 20; index += 1) await Promise.resolve();
 }
 
+test('capture honors the manual setting only on the engines that offer it', async () => {
+    const stored = {};
+    const upscale = { None: 0, Canvas: 1, TensorFlow: 2 };
+    const context = vm.createContext({
+        exports: {}, __NAMIDA_OCR_MODEL__: 'jpn_vert', __NAMIDA_OCR_BACKEND__: 'tesseract',
+        require: name => name === './UpscaleMethod' ? { UpscaleMethod: upscale } : {},
+        chrome: { runtime: {}, storage: { sync: { get(keys, callback) {
+            assert.deepEqual(Array.from(keys), ['OcrBackend', 'UpscalingMode']);
+            callback(stored);
+        } } } },
+    });
+    vm.runInContext(compile('../src/interfaces/Storage.ts'), context);
+    for (const engine of [undefined, 'tesseract', 'paddleonnx', 'scribejs']) {
+        stored.OcrBackend = engine;
+        for (const [mode, manual] of [[undefined, 1], ['old-setting', 1], ['none', 0], ['canvas', 1], ['tensorflow', 2]]) {
+            stored.UpscalingMode = mode;
+            const settings = await context.exports.Settings.getCaptureSettings();
+            assert.equal(settings.backend, engine ?? 'tesseract');
+            assert.equal(settings.upscale, engine === 'paddleonnx' ? 0 : manual);
+        }
+    }
+});
+
 test('removes the overlay before calling selection completion and preserves border/DPR geometry', () => {
     const attached = new Set();
     const elements = [];
@@ -55,13 +78,17 @@ test('removes the overlay before calling selection completion and preserves bord
     assert.equal(root.listeners.size, 0);
 });
 
-test('does not request a screenshot before two animation frames have elapsed', async () => {
+async function checkCapture(origin, backend, expectedReadback) {
     const frames = [];
     const requests = [];
+    const readbackOptions = [];
     const context = vm.createContext({
         exports: {}, console: quietConsole,
         require(name) {
-            if (name === 'webextension-polyfill') return { runtime: { async sendMessage(message) { requests.push(message); return 'data:image/png;base64,screen'; } } };
+            if (name === 'webextension-polyfill') return { runtime: {
+                getURL: path => origin + '/' + path,
+                async sendMessage(message) { requests.push(message); return 'data:image/png;base64,screen'; },
+            } };
             if (name === '../interfaces/message') return { NamidaMessageAction: actions };
             if (name === '../interfaces/UpscaleMethod') return { UpscaleMethod: { None: 0, Canvas: 1, TensorFlow: 2 } };
             if (name === '../background/Upscaler') return { Upscaler: {} };
@@ -74,13 +101,20 @@ test('does not request a screenshot before two animation frames have elapsed', a
         },
         document: {
             createElement() {
-                return { width: 0, height: 0, getContext: () => ({ drawImage() {} }), toDataURL: () => 'data:image/png;base64,crop' };
+                return {
+                    width: 0, height: 0, toDataURL: () => 'data:image/png;base64,crop',
+                    getContext(type, options) {
+                        assert.equal(type, '2d');
+                        readbackOptions.push(options?.willReadFrequently);
+                        return { drawImage() {} };
+                    },
+                };
             },
         },
     });
     vm.runInContext(screenshotCode, context);
     const capture = new context.exports.ScreenshotHandler({ left: 1, top: 2, width: 3, height: 4 });
-    const result = capture.captureAndCrop(context.exports.UpscaleMethod.None);
+    const result = capture.captureAndCrop(context.exports.UpscaleMethod.None, backend);
     assert.equal(requests.length, 0);
     assert.equal(frames.length, 1);
     frames.shift()(0);
@@ -91,6 +125,13 @@ test('does not request a screenshot before two animation frames have elapsed', a
     assert.equal(await result, 'data:image/png;base64,crop');
     assert.equal(requests.length, 1);
     assert.equal(requests[0].action, actions.CaptureFullScreen);
+    assert.deepEqual(readbackOptions, [expectedReadback, expectedReadback]);
+}
+
+test('waits two frames before capture and requests CPU readback on both Firefox Paddle canvases', async () => {
+    await checkCapture('moz-extension://local', 'paddleonnx', true);
+    await checkCapture('moz-extension://local', 'tesseract', undefined);
+    await checkCapture('chrome-extension://local', 'paddleonnx', undefined);
 });
 
 function loadFloatingWindow(globals = {}) {
@@ -98,6 +139,7 @@ function loadFloatingWindow(globals = {}) {
         exports: {},
         require(name) {
             if (name === '../interfaces/Storage') return { Settings: {} };
+            if (name === '../background/FuriganaHandler') return {};
             if (name === './SpeechHandler') return { SpeechSynthesisHandler: class {} };
             if (name === './TTSWrapper') return { TTSWrapper: {} };
             throw new Error(`Unexpected import ${name}`);
@@ -181,8 +223,10 @@ for (const backend of ['paddleonnx', 'tesseract']) {
                 show() { events.push('overlay'); }
             } },
             './SaveHandler': { SaveHandler: class {} },
-            '../background/TesseractOcrHandler': { TesseractOcrHandler: class { async recognizeFromContent(data) { assert.equal(data, 'crop'); events.push('recognize'); return '日本語 OCR 2026'; } } },
-            './ScreenshotHandler': { ScreenshotHandler: class { async captureAndCrop() {
+            '../background/TesseractOcrHandler': { TesseractOcrHandler: class { async recognizeFromContent(data, engine) { assert.equal(data, 'crop'); assert.equal(engine, backend); events.push('recognize'); return '日本語 OCR 2026'; } } },
+            './ScreenshotHandler': { ScreenshotHandler: class { async captureAndCrop(method, engine) {
+                assert.equal(method, backend === 'paddleonnx' ? 0 : 2);
+                assert.equal(engine, backend);
                 events.push('capture-start');
                 assert.equal(previousWindowVisible, false);
                 await captured;
@@ -191,10 +235,10 @@ for (const backend of ['paddleonnx', 'tesseract']) {
                 if (captureFails) throw new Error('Capture failed');
                 return 'crop';
             } } },
-            '../interfaces/Storage': { Settings: { async getUpscalingMode() { return 0; }, async getOcrBackend() { return backend; }, async getSaveOcrCrop() { return false; } } },
+            '../interfaces/Storage': { Settings: { async getCaptureSettings() { return { backend, upscale: backend === 'paddleonnx' ? 0 : 2 }; }, async getSaveOcrCrop() { return false; }, async getFuriganaType() { return 0; } } },
             './ClipboardHandler': { ClipboardHandler: { copyText(text) { copiedText = text; } } },
             './FloatingWindowHandler': { FloatingWindow: class {
-                constructor({ text }) { shownText = text; events.push('result'); }
+                static showResult(text) { shownText = text; events.push('result'); return 1; }
                 static hideForCapture() {
                     events.push('hide');
                     previousWindowVisible = false;
@@ -204,7 +248,10 @@ for (const backend of ['paddleonnx', 'tesseract']) {
                 static showFailure() { assert.equal(previousWindowVisible, true); events.push('failure'); }
             } },
             './TextProcessorHandler': { TextProcessorHandler: { removeSpaces(text) { return text.replace(/ /g, ''); } } },
-            '../background/FuriganaHandler': { FuriganaHandler: { async generateFuriganaFromContent() { return undefined; } } },
+            '../background/FuriganaHandler': {
+                FuriganaType: { None: 0 },
+                FuriganaHandler: { async generateFuriganaFromContent() { assert.fail('Furigana is off'); } },
+            },
         };
         const context = vm.createContext({ exports: {}, console: quietConsole, require(name) { assert.ok(name in modules, name); return modules[name]; } });
         vm.runInContext(contentCode, context);

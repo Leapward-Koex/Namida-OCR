@@ -4,7 +4,7 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "test:build": "node --test tests/build-version.test.mjs",
+    "test:build": "node --test tests/build-version.test.mjs tests/furigana-*.test.mjs",
     "build:chrome": "webpack --env browser=chrome --mode production",
     "build:firefox": "webpack --env browser=firefox --mode production",
     "prepare:paddleocr-onnx": "python ./prepare-paddleocr-onnx.py --variant server",
@@ -48,6 +48,7 @@
     "@upscalerjs/esrgan-medium": "^1.0.0-beta.13",
     "@upscalerjs/esrgan-thick": "^1.0.0-beta.16",
     "clipper-lib": "6.4.2",
+    "fflate": "^0.8.2",
     "onnxruntime-web": "^1.24.3",
     "scribe.js-ocr": "^0.10.1",
     "tesseract.js": "^5.1.1",

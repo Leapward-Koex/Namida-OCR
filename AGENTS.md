@@ -19,6 +19,7 @@ When changing permissions, background execution, popup behavior, or shortcut flo
 ## Key Runtime Files
 
 - `src/background/index.ts`: background orchestration, keyboard shortcut handling, OCR/furigana routing, and Chromium offscreen bootstrap.
+- `src/background/FuriganaTokenizer.ts`: lazy Kuromoji initialization and word readings in the Firefox background page or Chromium offscreen document.
 - `src/background/ocr/OcrService.ts`: OCR backend selection and lifecycle management for offscreen/background OCR.
 - `src/background/ocr/TesseractOcrBackend.ts`: bundled Tesseract worker creation and OCR cleanup/scoring behavior.
 - `src/background/ocr/ScribeOcrBackend.ts`: experimental `scribe.js-ocr` backend wired for local extension assets only.
@@ -30,6 +31,8 @@ When changing permissions, background execution, popup behavior, or shortcut flo
 - `src/background/ocr/PaddleImage.ts`: local bitmap decoding and debug-image encoding.
 - `src/background/ocr/PaddleOnnxRuntime.ts`: supervises the isolated extension worker, serializes commands, enforces deadlines, and retries provider failures once in a fresh CPU worker. Never reuse a timed-out ORT realm for fallback.
 - `src/paddle-worker/worker.ts`: owns the local JSEP runtime, model/session cache, hardware WebGPU adapter, device-loss listener, tensor disposal and copied output transfer. Automatic providers are WebGPU and WASM; WebNN is excluded for the bundled dynamic models.
+- Firefox serves snips with WASM while a second worker warms WebGPU on a small detector tensor and two recognizer widths covering aligned and partial tiles. `PaddleFirefoxRuntime.ts` hands off between whole snips after all three probes succeed and releases the startup WASM worker. Keep full graph optimizations and the default layout for warm throughput. CPU-only settings skip GPU warmup. Strict GPU builds go directly to WebGPU. Measure the first visible result, time to handoff, first wider GPU snip, and steady-state latency separately.
+- For Firefox Paddle snips, request `willReadFrequently` on both 2D capture canvases. Drawing from a GPU-backed source or reading a GPU-backed crop as PNG can stall for the duration of shader compilation. Verify startup with successive live captures as well as fixed-image OCR.
 - `src/background/ocr/PaddleOnnxModelContract.ts`: validates float32 detector/recognizer output shapes, buffer lengths, and recognition dictionary cardinality; malformed outputs are integration errors.
 - `src/offscreen/index.ts`: Chromium offscreen document entrypoint for OCR and furigana work when the background context cannot host workers directly.
 - `src/content/index.ts`: content-side snipping, OCR flow, clipboard, overlay, and floating window behavior.
@@ -39,6 +42,7 @@ When changing permissions, background execution, popup behavior, or shortcut flo
 ## Offline and No-Server Rules
 
 - OCR, upscaling, and furigana generation are expected to run locally from the extension bundle.
+- Build the compact Kuromoji dictionary from the installed IPADIC assets using `scripts/compact-kuromoji-dictionary.cjs`. Keep the `.dat.zg` filenames and bundled license notices. Preserve the vocabulary, readings, and costs that determine token selection. Load it only for enabled furigana, using browser-native gzip decompression where available. Plain clipboard text and the floating result must be available while readings load.
 - Keep traineddata, WASM, and model assets bundled locally. Do not switch this project to CDN downloads or server-backed OCR.
 - Package Tesseract language data as uncompressed `libs/tesseract-lang/*.traineddata` for every browser to avoid Edge Add-ons rejecting `.gz` assets. If a source model is gzipped, decompress it during the build. Keep both Tesseract and experimental Scribe worker options at `gzip: false`.
 - Firefox's Tesseract worker retries a failed Work Offline fetch of its own bundled language data through XMLHttpRequest. Exercise this on a fresh packaged install so cached models cannot mask a loading failure.
@@ -103,6 +107,7 @@ Playwright exercises the Chromium extension harness. The separate release suite 
 ## Paddle Reference Pipeline
 
 - The normal path is one BGR detector pass, DB quadrilaterals, cubic perspective crops, rotation when crop height/width is at least 1.5, one BGR recognition pass per region, greedy CTC, then line assembly. It has no grayscale/binarized retries, whole-selection fallback, projection splits, character substitutions, or language penalties.
+- Always capture Paddle snips at native resolution. Offer manual scaling only for Tesseract and preserve its stored preference. A tiny Paddle crop (short side ≤48 and long side ≤512 captured pixels) can retry the same source once with high-quality 4× Canvas when empty or apparently incomplete. Keep the bounded retry inside the same queued Paddle request. Only select a retry that adds text and retains at least 75% of the native non-whitespace characters in order.
 - Detector preprocessing follows pinned PaddleX standalone PP-OCRv6 `960/max` with stride 32. The separate 1536-pixel ceiling bounds explicit browser-policy overrides. Bundled export DB settings are threshold `0.2`, box score `0.45`, unclip ratio `1.4`, and 3000 contour candidates. Fast polygon scoring and no dilation follow the pinned PaddleX defaults.
 - Preserve OpenCV's integer convex-hull order and equal-area rectangle ties: float32 coordinates are truncated when building polygon score masks, so an arbitrary hull rotation can change threshold acceptance. Keep the independent hull/rectangle and boundary-score reference fixtures.
 - Recognition uses height 48, base width 320 expanding to 3200, and zero padding after normalization. Overlong lines are resized completely to the 3200-pixel cap; they are not silently truncated. Width clamping is recorded in debug data.
@@ -169,6 +174,7 @@ Remove-Item Env:NAMIDA_TEST_OCR_INPUT_MODE
 - `tests/extension.spec.ts` always enables `OcrDebugArtifacts` for the OCR dataset and persists `snapshot.json` plus PNG crops/attempt images under `test-results/ocr-debug/<case>/`.
 - Schema-v2 `snapshot.json` records detector/recognizer parameters, tensor shapes, run counts, inferred direction, and region quadrilaterals. `candidates.detected` and `candidates.selected` describe assembled lines; `fullCrop`/`projected` are null and `projectedGroups` is empty by design.
 - `working-crop.png` is the input image before detector resizing. Each detected-group PNG is the rectified line actually recognized. Its single attempt records rotation, input shape/content width, width clamping, decoded tokens and probabilities, and acceptance.
+- A successful Canvas replacement uses the scaled image for `working-crop.png` and preserves the original snip in `source-crop.png` for input hashing. The snapshot describes the selected pass's groups and detector shape. Its run counts include both passes and `recovery` records the retry reason and outcome.
 - Missing or merged regions require inspecting `PaddleModelPipeline.ts` detector resizing and `PaddleDbPostProcess.ts` thresholds/contours/unclip. Wrong crop geometry belongs in `PaddleCropGeometry.ts`; wrong line ordering belongs in `PaddleReadingOrder.ts`.
 - A wrong line with correct geometry requires inspecting recognition tensor preparation and `decodeCtcProbabilities()` in `PaddleModelPipeline.ts`, the dictionary, and token probabilities. There is no candidate-ranking or projection recovery path to tune.
 - If runs vary because of runtime/provider behavior instead of OCR quality, inspect `snapshot.pipeline.acceleration` and the popup GPU status. They report requested GPU preference, current provider, adapter details when exposed, completed inference count, runtime generation and fallback reason. Provider names do not prove every operator ran on the GPU. Search logs for `Restarting OCR in a fresh CPU worker`.

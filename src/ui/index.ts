@@ -45,6 +45,13 @@ document.addEventListener('DOMContentLoaded', () => {
     const changeShortcut = document.getElementById("change-shortcut") as HTMLButtonElement;
     let statusRevision = 0;
 
+    function updateBackendSettingsVisibility() {
+        const isPaddleBackend = ocrBackendSelect.value === 'paddleonnx';
+        tesseractSettings.hidden = isPaddleBackend;
+        upscalingSelect.disabled = isPaddleBackend;
+        paddleSettings.hidden = !isPaddleBackend;
+    }
+
     async function refreshPaddleStatus() {
         const revision = ++statusRevision;
         retryPaddleGpu.hidden = true;
@@ -66,6 +73,11 @@ document.addEventListener('DOMContentLoaded', () => {
             paddleGpuDetailText.textContent = detail;
             paddleGpuDetails.hidden = !detail;
             retryPaddleGpu.hidden = !description.retryAvailable;
+            if (paddleGpuCheckbox.checked && (status?.state === 'initializing' || status?.gpuWarming)) {
+                window.setTimeout(() => {
+                    if (statusRevision === revision) void refreshPaddleStatus();
+                }, 1000);
+            }
         } catch {
             if (revision === statusRevision) paddleGpuStatus.textContent = 'OCR status is temporarily unavailable.';
         }
@@ -81,7 +93,7 @@ document.addEventListener('DOMContentLoaded', () => {
         saveOcrCropCheckbox,
         showSpeakButtonCheckbox,
     ).then(() => {
-        updateBackendSettingsVisibility(ocrBackendSelect.value as OcrBackendKind, tesseractSettings, paddleSettings);
+        updateBackendSettingsVisibility();
         return refreshPaddleStatus();
     });
 
@@ -102,7 +114,7 @@ document.addEventListener('DOMContentLoaded', () => {
     ocrBackendSelect.addEventListener("change", async () => {
         const record: Record<string, unknown> = {};
         record[StorageKey.OcrBackend] = ocrBackendSelect.value;
-        updateBackendSettingsVisibility(ocrBackendSelect.value as OcrBackendKind, tesseractSettings, paddleSettings);
+        updateBackendSettingsVisibility();
         try {
             await storage.sync.set(record);
             await refreshPaddleStatus();
@@ -263,16 +275,6 @@ function getTesseractTextDirectionFromModel(model: string | undefined): Tesserac
     return model?.trim() === 'jpn'
         ? TesseractTextDirectionString.Horizontal
         : TesseractTextDirectionString.Vertical;
-}
-
-function updateBackendSettingsVisibility(
-    backend: OcrBackendKind,
-    tesseractSettings: HTMLElement,
-    paddleSettings: HTMLElement,
-) {
-    const isPaddleBackend = backend === 'paddleonnx';
-    tesseractSettings.hidden = isPaddleBackend;
-    paddleSettings.hidden = !isPaddleBackend;
 }
 
 /**

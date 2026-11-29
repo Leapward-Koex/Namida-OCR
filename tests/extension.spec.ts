@@ -42,8 +42,8 @@ test.describe('OCR accuracy dataset', () => {
             const debugSnapshot = await fetchLastOcrDebugSnapshot(serviceWorker);
             const result = { ...scoreOcrCase(ocrCase, run.actualText, caseIndex), input: run.input };
             if (run.input.mode === 'snip' && debugSnapshot?.workingImageDataUrl) {
-                // Diagnostic hash of the backend's working image, not the full screen capture.
-                result.input.sha256 = createHash('sha256').update(dataUrlToBuffer(debugSnapshot.workingImageDataUrl)).digest('hex');
+                const inputImage = debugSnapshot.sourceImageDataUrl ?? debugSnapshot.workingImageDataUrl;
+                result.input.sha256 = createHash('sha256').update(dataUrlToBuffer(inputImage)).digest('hex');
             }
 
             await attachCaseResult(testInfo, result);
@@ -306,8 +306,10 @@ async function createPersistedDebugSnapshot(caseName: string, snapshot: OcrDebug
     const debugDir = path.resolve(process.cwd(), 'test-results', 'ocr-debug', caseName);
     await fs.mkdir(debugDir, { recursive: true });
 
+    const { workingImageDataUrl, sourceImageDataUrl, ...metadata } = snapshot;
     return {
-        ...omitImageDataUrl(snapshot),
+        ...metadata,
+        ...(sourceImageDataUrl ? { sourceImagePath: await persistDataUrlAsset(debugDir, 'source-crop.png', sourceImageDataUrl) } : {}),
         detectedGroups: await Promise.all(snapshot.detectedGroups.map((group, index) => {
             return persistCropSnapshot(debugDir, `detected-${padIndex(index)}`, group);
         })),
@@ -320,7 +322,7 @@ async function createPersistedDebugSnapshot(caseName: string, snapshot: OcrDebug
         workingImagePath: await persistDataUrlAsset(
             debugDir,
             'working-crop.png',
-            snapshot.workingImageDataUrl,
+            workingImageDataUrl,
         ),
     };
 }

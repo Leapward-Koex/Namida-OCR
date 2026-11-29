@@ -3,13 +3,14 @@ import { NamidaMessageAction } from "../interfaces/message";
 import { SelectionRect } from "./SnippingOverlay";
 import { Upscaler } from "../background/Upscaler";
 import { UpscaleMethod } from "../interfaces/UpscaleMethod";
+import type { OcrBackendKind } from "../interfaces/Storage";
 
 export { UpscaleMethod } from "../interfaces/UpscaleMethod";
 export class ScreenshotHandler {
     private static logTag = `[${ScreenshotHandler.name}]`;
     constructor(private selection: SelectionRect) { }
 
-    public async captureAndCrop(upscaleMethod: UpscaleMethod = UpscaleMethod.TensorFlow): Promise<string> {
+    public async captureAndCrop(upscaleMethod: UpscaleMethod = UpscaleMethod.TensorFlow, backend?: OcrBackendKind): Promise<string> {
         try {
             console.debug(ScreenshotHandler.logTag, 'Capturing Screen')
             // The selection overlay was just removed. Two frames allow a paint
@@ -23,8 +24,12 @@ export class ScreenshotHandler {
 
             console.debug(ScreenshotHandler.logTag, 'Cropping to selection')
             const screenshotImg = await this.loadImage(base64Image);
-            const fullCanvas = this.drawImageOnCanvas(screenshotImg);
-            const croppedCanvas = this.cropCanvas(fullCanvas, this.selection);
+            // Gecko can queue canvas copies and PNG readback behind a compiling WebGPU graph.
+            // Keep both ends of the capture copy on the CPU for Firefox Paddle snips.
+            const canvasOptions = backend === 'paddleonnx' && runtime.getURL('').startsWith('moz-extension:')
+                ? { willReadFrequently: true } : undefined;
+            const fullCanvas = this.drawImageOnCanvas(screenshotImg, canvasOptions);
+            const croppedCanvas = this.cropCanvas(fullCanvas, this.selection, canvasOptions);
             console.debug(ScreenshotHandler.logTag, 'Cropped to selection')
 
             if (upscaleMethod === UpscaleMethod.None) {
@@ -58,24 +63,24 @@ export class ScreenshotHandler {
         });
     }
 
-    private drawImageOnCanvas(img: HTMLImageElement): HTMLCanvasElement {
+    private drawImageOnCanvas(img: HTMLImageElement, options?: CanvasRenderingContext2DSettings): HTMLCanvasElement {
         const canvas = document.createElement('canvas');
         canvas.width = img.width;
         canvas.height = img.height;
 
-        const ctx = canvas.getContext('2d');
+        const ctx = canvas.getContext('2d', options);
         if (!ctx) throw new Error('Unable to get canvas context');
 
         ctx.drawImage(img, 0, 0);
         return canvas;
     }
 
-    private cropCanvas(canvas: HTMLCanvasElement, rect: SelectionRect): HTMLCanvasElement {
+    private cropCanvas(canvas: HTMLCanvasElement, rect: SelectionRect, options?: CanvasRenderingContext2DSettings): HTMLCanvasElement {
         const croppedCanvas = document.createElement('canvas');
         croppedCanvas.width = rect.width;
         croppedCanvas.height = rect.height;
 
-        const croppedCtx = croppedCanvas.getContext('2d');
+        const croppedCtx = croppedCanvas.getContext('2d', options);
         if (!croppedCtx) throw new Error('Unable to get cropped canvas context');
 
         croppedCtx.drawImage(

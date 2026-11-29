@@ -63,6 +63,8 @@ export type OcrDebugSnapshot = {
     projectedGroups: OcrDebugCropSnapshot[];
     workingImagePath?: string;
     workingImageDataUrl: string;
+    /** Original input when the selected working image came from a Canvas retry. */
+    sourceImageDataUrl?: string;
     pipeline?: {
         modelVariant: string;
         direction: 'horizontal' | 'vertical';

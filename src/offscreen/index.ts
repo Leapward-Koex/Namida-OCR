@@ -1,6 +1,6 @@
 import { runtime } from "webextension-polyfill";
 import { NamidaMessage, NamidaMessageAction, NamidaOcrFromOffscreenMessage, type NamidaOcrFromOffscreenResult, type NamidaOcrPreloadData } from "../interfaces/message";
-import { FuriganaHandler } from "../background/FuriganaHandler";
+import { generateFurigana } from "../background/FuriganaTokenizer";
 import { OcrService } from "../background/ocr/OcrService";
 
 console.debug("Loading offscreen document");
@@ -39,6 +39,6 @@ runtime.onMessage.addListener((message) => {
         return OcrService.retryGpu().then(() => OcrService.getAccelerationStatus());
     }
     if (namidaMessage.action === NamidaMessageAction.GenerateFuriganaOffscreen) {
-        return FuriganaHandler.generateFurigana(namidaMessage.data);
+        return generateFurigana(namidaMessage.data);
     }
 });

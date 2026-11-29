@@ -71,13 +71,13 @@
         <br />
         <strong>PaddleOCR:</strong> Usually more accurate for difficult text, but slower to start and scan. GPU support is highly recommended for practical scan speed when your browser and hardware allow it.
       </p>
-      <label for="upscaling-mode">Upscaling Mode</label>
-      <select id="upscaling-mode">
-        <option value="none">None</option>
-        <option value="canvas" selected>Canvas</option>
-        <option value="tensorflow">Tensorflow</option>
-      </select>
-      <div id="tesseract-settings">
+      <div id="tesseract-settings" hidden>
+        <label for="upscaling-mode">Upscaling Mode</label>
+        <select id="upscaling-mode" disabled>
+          <option value="none">None</option>
+          <option value="canvas" selected>Canvas</option>
+          <option value="tensorflow">Tensorflow</option>
+        </select>
         <label for="tesseract-text-direction">Text direction</label>
         <select id="tesseract-text-direction">
           <option value="vertical" selected>Vertical (`jpn_vert`)</option>
@@ -85,12 +85,15 @@
         </select>
       </div>
       <div id="paddle-settings" hidden>
+        <p class="setting-description">
+          PaddleOCR scans at the original size. If a tiny crop appears empty or incomplete, it retries once with Canvas upscaling.
+        </p>
         <div class="inline-setting">
           <input id="enable-paddle-gpu" type="checkbox" />
           <label for="enable-paddle-gpu">Enable GPU for PaddleOCR</label>
         </div>
         <p class="setting-description">
-          Tries WebGPU for OCR, with local CPU (WASM) fallback. AI upscaling selects acceleration separately.
+          Tries WebGPU for OCR, with local CPU (WASM) fallback.
         </p>
         <p id="paddle-gpu-status" class="setting-description" role="status" aria-live="polite">Checking OCR status…</p>
         <details id="paddle-gpu-details" class="setting-description" hidden>
