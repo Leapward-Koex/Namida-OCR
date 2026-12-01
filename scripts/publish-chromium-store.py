@@ -49,6 +49,20 @@ def safe_code(value):
     return "unrecognized response"
 
 
+def chrome_permission_guidance(error):
+    details = error.get("details")
+    reasons = {
+        detail.get("reason") for detail in details
+        if isinstance(detail, dict) and detail.get("@type") == "type.googleapis.com/google.rpc.ErrorInfo"
+        and isinstance(detail.get("reason"), str)
+    } if isinstance(details, list) else set()
+    if "SERVICE_DISABLED" in reasons:
+        return " Enable the Chrome Web Store API in the service account's Google Cloud project."
+    if "ACCESS_TOKEN_SCOPE_INSUFFICIENT" in reasons:
+        return " The Google access token needs the Chrome Web Store OAuth scope."
+    return " Verify the Chrome publisher ID and the service account linked to that publisher."
+
+
 def request(host, method, path, headers, *, operation, body=None, archive=None, expected=200):
     headers = {"Accept": "application/json", **headers}
     connection = http.client.HTTPSConnection(host, timeout=300 if archive else 30)
@@ -79,6 +93,8 @@ def request(host, method, path, headers, *, operation, body=None, archive=None, 
         error = result.get("error")
         code = error.get("status") if isinstance(error, dict) else result.get("errorCode")
         guidance = " Check the store dashboard before retrying." if method == "POST" else ""
+        if host == CHROME_HOST and status == 403:
+            guidance = chrome_permission_guidance(error if isinstance(error, dict) else {})
         raise HTTPStatusError(status, f"{operation} returned HTTP {status} ({safe_code(code)}).{guidance}")
     return result, location
 
@@ -219,14 +235,15 @@ def check_edge_auth():
     submissions, headers = edge_target()
     # A fresh operation ID allows a read-only comparison without querying an actual submission.
     operation = f"{submissions}/draft/package/operations/{uuid4()}"
-    anonymous_status = edge_auth_status(operation, {})
+    # Keep the v1.1 authentication scheme and client ID in both requests.
+    control_status = edge_auth_status(operation, {**headers, "Authorization": f"ApiKey {uuid4()}"})
     authenticated_status = edge_auth_status(operation, headers)
-    if anonymous_status == 401 and authenticated_status == 404:
+    if control_status in {401, 403} and authenticated_status == 404:
         return "Edge accepted the credentials at the authentication layer. Product access remains unverified."
     if authenticated_status in {401, 403}:
         raise PublishError(f"Edge denied the authenticated request (HTTP {authenticated_status}).")
-    raise PublishError(f"Edge authentication check was inconclusive (HTTP {anonymous_status} without credentials, "
-                       f"HTTP {authenticated_status} with credentials).")
+    raise PublishError(f"Edge authentication check was inconclusive (HTTP {control_status} with a synthetic key, "
+                       f"HTTP {authenticated_status} with the configured key).")
 
 
 def publish_edge(archive, version, notes):

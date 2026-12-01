@@ -84,6 +84,19 @@ class ChromiumPublishingTest(unittest.TestCase):
             with self.assertRaisesRegex(publisher.PublishError, "did not identify Namida"):
                 publisher.check_chrome_auth()
 
+    def test_chrome_permission_diagnostics_classify_known_causes(self):
+        for reason, guidance in [
+            ("SERVICE_DISABLED", "Enable the Chrome Web Store API"),
+            ("ACCESS_TOKEN_SCOPE_INSUFFICIENT", "needs the Chrome Web Store OAuth scope"),
+            ("other-detail", "Verify the Chrome publisher ID"),
+        ]:
+            with self.subTest(reason=reason):
+                result = publisher.chrome_permission_guidance({"details": [
+                    {"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": reason}
+                ]})
+                self.assertIn(guidance, result)
+                self.assertNotIn(reason, result)
+
     def test_edge_uses_separate_upload_and_submission_operation_ids(self):
         with patch.object(publisher, "request", side_effect=[
             ({}, "https://elsewhere.example/upload-id"),
@@ -113,19 +126,20 @@ class ChromiumPublishingTest(unittest.TestCase):
         responses = [publisher.HTTPStatusError(status, "fixture") for status in (401, 404)]
         with patch.object(publisher, "request", side_effect=responses) as request:
             self.assertIn("Product access remains unverified", publisher.check_edge_auth())
-        anonymous, authenticated = [call.args for call in request.call_args_list]
-        self.assertTrue(anonymous[2].startswith(
+        control, authenticated = [call.args for call in request.call_args_list]
+        self.assertTrue(control[2].startswith(
             "/v1/products/d34f98f5-f9b7-42b1-bebb-98707202b21b/submissions/draft/package/operations/"))
-        self.assertEqual(anonymous[:3], authenticated[:3])
-        self.assertEqual(anonymous[:2], (publisher.EDGE_HOST, "GET"))
-        self.assertEqual(anonymous[3], {})
+        self.assertEqual(control[:3], authenticated[:3])
+        self.assertEqual(control[:2], (publisher.EDGE_HOST, "GET"))
+        self.assertEqual(control[3]["X-ClientID"], authenticated[3]["X-ClientID"])
+        self.assertRegex(control[3]["Authorization"], r"^ApiKey [a-f0-9-]{36}$")
         self.assertEqual(authenticated[3], {"Authorization": "ApiKey synthetic-key", "X-ClientID": "client-id"})
 
     def test_edge_auth_check_refuses_denied_and_ambiguous_responses(self):
         for statuses, message in [
             ((401, 401), "denied.*401"),
             ((401, 403), "denied.*403"),
-            ((404, 404), "inconclusive.*404 without credentials.*404 with credentials"),
+            ((404, 404), "inconclusive.*404 with a synthetic key.*404 with the configured key"),
         ]:
             with self.subTest(statuses=statuses), patch.object(
                 publisher, "request", side_effect=[publisher.HTTPStatusError(code, "fixture") for code in statuses]

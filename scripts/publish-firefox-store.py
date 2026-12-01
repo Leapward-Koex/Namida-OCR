@@ -16,14 +16,26 @@ import uuid
 import zipfile
 
 
-AMO_API = 'https://addons.mozilla.org/api/v5/addons'
+AMO_API = 'https://addons.mozilla.org/api/v5'
 ADDON_ID = 'namidaOCR@leadwardkoex.com'
-ADDON = f'/addon/{quote(ADDON_ID, safe="")}'
+ADDON = f'/addons/addon/{quote(ADDON_ID, safe="")}'
 VERSIONS = f'{ADDON}/versions/'
-UPLOADS = '/upload/'
+UPLOADS = '/addons/upload/'
+PROFILE = '/accounts/profile/'
 MAX_ARCHIVE_SIZE = 200_000_000
 MAX_NOTES_LENGTH = 3_000
 VERSION_PATTERN = r'[0-9]+(?:\.[0-9]+){1,3}'
+AUTH_ERROR_HINTS = {
+    'Unknown JWT iss (issuer).': 'AMO does not recognize the issuer. Check AMO_JWT_ISSUER in Production.',
+    'Invalid API Key.': 'AMO does not recognize the issuer. Check AMO_JWT_ISSUER in Production.',
+    'Error decoding signature.': 'AMO could not verify the signature. Check that AMO_JWT_SECRET matches the issuer.',
+    'User has not read developer agreement.': 'Accept the current AMO Developer Agreement using the API account.',
+    'JWT iat (issued at time) is invalid. Make sure your system clock is synchronized with something like TLSdate.':
+        'AMO rejected the token issue time. Check the runner clock.',
+    'Signature has expired.': 'AMO reported that the authentication token expired.',
+    'JWT exp (expiration) is too long.': 'AMO rejected the authentication token lifetime.',
+    'User account is disabled.': 'AMO reports that the API account is disabled.',
+}
 
 
 def base64url(data):
@@ -41,6 +53,15 @@ def create_token(issuer, secret):
 def file_form(field, path):
     escaped = str(path.resolve()).replace('\\', '\\\\').replace('"', '\\"')
     return f'{field}=@"{escaped}"'
+
+
+def auth_error_hint(raw_body):
+    try:
+        response = json.loads(raw_body)
+    except ValueError:
+        return ''
+    detail = response.get('detail') if isinstance(response, dict) else None
+    return AUTH_ERROR_HINTS.get(detail, '') if isinstance(detail, str) else ''
 
 
 class Amo:
@@ -66,7 +87,9 @@ class Amo:
             return None
         if not 200 <= status < 300:
             if not include_error_details:
-                raise RuntimeError(f'AMO {method} {path} returned HTTP {status}')
+                hint = auth_error_hint(raw_body) if status in {401, 403} else ''
+                message = f'AMO {method} {path} returned HTTP {status}'
+                raise RuntimeError(f'{message}. {hint}' if hint else message)
             detail = raw_body.decode('utf-8', errors='replace')
             for credential in (token, self.issuer, self.secret):
                 detail = detail.replace(credential, '[redacted]')
@@ -101,9 +124,17 @@ def append_summary(message):
 
 
 def check_auth(amo):
-    authors = amo.request('GET', f'{ADDON}/authors/', response_type=list, include_error_details=False)
+    language = ('--header', 'Accept-Language: en-US')
+    profile = amo.request('GET', PROFILE, *language, include_error_details=False)
+    account_id = profile.get('id')
+    if type(account_id) is not int or account_id <= 0:
+        raise RuntimeError('AMO did not confirm an authenticated account')
+    try:
+        authors = amo.request('GET', f'{ADDON}/authors/', *language, response_type=list, include_error_details=False)
+    except RuntimeError as error:
+        raise RuntimeError(f'AMO authenticated the account. Namida listing check failed: {error}') from error
     if not authors:
-        raise RuntimeError("AMO did not confirm access to Namida's author details")
+        raise RuntimeError("AMO authenticated the account. It did not confirm access to Namida's author details")
     message = 'Firefox authenticated and read the protected Namida OCR listing details.'
     print(message, flush=True)
     append_summary(message)
