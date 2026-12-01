@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       build:
-        description: Tested prerelease tag (required except in configuration-only mode)
+        description: Tested prerelease tag (e.g. build-72, required except in configuration-only mode)
         type: string
         required: false
       target:
@@ -12,6 +12,10 @@ on:
         type: choice
         options: [all, chrome, edge, firefox]
         default: all
+      release_notes:
+        description: Release notes (required for Edge and Firefox submissions, up to 3,000 characters)
+        type: string
+        required: false
       verify_only:
         description: Verify packages and prepare Firefox review source without submitting
         type: boolean
@@ -60,6 +64,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.build }}
+          REQUIRE_RELEASE_NOTES: >-
+            ${{ !inputs.verify_only && !inputs.authentication_only &&
+                (inputs.target == 'all' || inputs.target == 'edge' || inputs.target == 'firefox') &&
+                'true' || 'false' }}
         run: |
           staging="$RUNNER_TEMP/store-release"
           echo "STAGING=$staging" >> "$GITHUB_ENV"
@@ -173,7 +181,7 @@ jobs:
           CHROME_ACCESS_TOKEN: ${{ steps.chrome-auth.outputs.access_token }}
         run: |
           python scripts/publish-chromium-store.py chrome --version "$VERSION" \
-            --archive "$STAGING/archives/namida-ocr-chromium-$VERSION.zip" --notes "$STAGING/notes.txt"
+            --archive "$STAGING/archives/namida-ocr-chromium-$VERSION.zip"
       - name: Submit to Microsoft Edge Add-ons
         if: >-
           !cancelled() && !inputs.authentication_only && !inputs.configuration_only && !inputs.verify_only &&

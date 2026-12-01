@@ -116,7 +116,11 @@ Run `npm run test:build` and `python -m unittest discover -s tests -p test_relea
 
 ### Publish a tested build to the browser stores
 
-In GitHub Actions, open **Publish to browser stores**, select **Run workflow** on `master`, and enter a `build-<run number>` prerelease tag. The default target **all** submits updates to the three existing listings. Select **verify_only** to check the packages and prepare the Firefox review source without authenticating to the stores or submitting updates.
+In GitHub Actions, open **Publish to browser stores**, select **Run workflow** on `master`, and enter a tested prerelease tag such as `build-72`. The default target **all** submits updates to the three existing listings. Enter up to 3,000 characters in **release_notes** when publishing to Firefox or Edge. Firefox uses the text for public English version notes, and Edge uses it for certification notes. Chrome-only runs can leave the field blank.
+
+To supply multiple lines from a file, use `gh workflow run publish-stores.yml --ref master -f build=build-72 -F release_notes=@release-notes.txt`. GitHub prerelease descriptions continue to show the generated build changelog. [GitHub workflow inputs](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow)
+
+Select **verify_only** to check the packages and prepare the Firefox review source without authenticating to the stores or submitting updates. Check-only runs can leave **release_notes** blank.
 
 Select **configuration_only** to check that the selected target's variables and secrets are available to CI and that the Chrome identifiers and Edge product ID have the expected formats. Leave the build tag blank for this check. It takes precedence over **verify_only** and ends before any store authentication.
 

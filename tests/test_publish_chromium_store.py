@@ -1,4 +1,6 @@
+from contextlib import redirect_stderr
 import importlib.util
+import io
 import json
 from pathlib import Path
 import unittest
@@ -66,6 +68,25 @@ class ChromiumPublishingTest(unittest.TestCase):
                 publisher.publish_chrome(self.archive, self.version)
         self.assertEqual(request.call_count, 2)
 
+    def test_chrome_cli_accepts_publishing_without_a_notes_file(self):
+        arguments = ['publish-chromium-store.py', 'chrome', '--archive', str(self.archive), '--version', self.version]
+        with (
+            patch('sys.argv', arguments),
+            patch.object(Path, 'is_file', return_value=True),
+            patch.object(publisher, 'publish_chrome', return_value='accepted') as publish,
+            patch.object(publisher, 'report'),
+        ):
+            self.assertEqual(publisher.main(), 0)
+        publish.assert_called_once_with(self.archive, self.version)
+
+    def test_edge_cli_requires_a_notes_file(self):
+        arguments = ['publish-chromium-store.py', 'edge', '--archive', str(self.archive), '--version', self.version]
+        with patch('sys.argv', arguments), redirect_stderr(io.StringIO()) as output:
+            with self.assertRaises(SystemExit) as error:
+                publisher.main()
+        self.assertEqual(error.exception.code, 2)
+        self.assertIn('--notes is required for Edge publishing', output.getvalue())
+
     def test_chrome_auth_check_only_reads_namida_status(self):
         with (
             patch('sys.argv', ['publish-chromium-store.py', 'chrome', '--check-auth']),
@@ -98,6 +119,7 @@ class ChromiumPublishingTest(unittest.TestCase):
                 self.assertNotIn(reason, result)
 
     def test_edge_uses_separate_upload_and_submission_operation_ids(self):
+        notes = b"Notes for testers.\n\nSecond paragraph.\n"
         with patch.object(publisher, "request", side_effect=[
             ({}, "https://elsewhere.example/upload-id"),
             ({"status": "InProgress"}, None),
@@ -105,12 +127,12 @@ class ChromiumPublishingTest(unittest.TestCase):
             ({}, "submit-id"),
             ({"status": "Succeeded"}, None),
         ]) as request:
-            self.assertIn("accepted", publisher.publish_edge(self.archive, self.version, b"Notes for testers."))
+            self.assertIn("accepted", publisher.publish_edge(self.archive, self.version, notes))
         calls = request.call_args_list
         self.assertTrue(all(call.args[0] == publisher.EDGE_HOST for call in calls))
         self.assertEqual(calls[0].kwargs["archive"], self.archive)
         self.assertTrue(calls[2].args[2].endswith("/draft/package/operations/upload-id"))
-        self.assertEqual(calls[3].kwargs["body"], b"Notes for testers.")
+        self.assertEqual(calls[3].kwargs["body"], notes)
         self.assertTrue(calls[4].args[2].endswith("/submissions/operations/submit-id"))
 
     def test_edge_does_not_submit_after_a_failed_upload(self):

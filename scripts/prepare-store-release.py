@@ -55,7 +55,11 @@ def verify_regression(results, digests):
                 f"The {browser} regression did not pass on this exact ZIP.")
 
 
-def prepare(tag, directory, repository, master_commit):
+def prepare(tag, directory, repository, master_commit, *, release_notes=None):
+    if release_notes is not None:
+        require(release_notes.strip(), "Enter release_notes for Edge and Firefox submissions.")
+        require(len(release_notes) <= 3000, "Release notes must be at most 3,000 characters.")
+
     number, version = release_version(tag)
     commit = read_command("git", "rev-parse", "--verify", f"refs/tags/{tag}^{{commit}}")
     subprocess.run(["git", "merge-base", "--is-ancestor", commit, master_commit], check=True)
@@ -120,11 +124,8 @@ def prepare(tag, directory, repository, master_commit):
                    env={**os.environ, "GITHUB_RUN_ID": run_id}, check=True)
 
     release_url = f"https://github.com/{repository}/releases/tag/{tag}"
-    changes = (release.get("body") or "").split("### Downloads", 1)[0]
-    changes = [re.sub(r" \(`[a-f0-9]+`\)$", "", line)
-               for line in changes.splitlines() if line.startswith("- ")]
-    notes = "\n".join(changes)[:1600].rstrip()
-    (directory / "notes.txt").write_text(f"Namida OCR {version}\n\n{notes}\n\n{release_url}\n", encoding="utf-8")
+    if release_notes is not None:
+        (directory / "notes.txt").write_text(release_notes, encoding="utf-8", newline="")
 
     with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
         print(f"version={version}\ncommit={commit}", file=output)
@@ -137,6 +138,12 @@ def prepare(tag, directory, repository, master_commit):
 
 if __name__ == "__main__":
     try:
-        prepare(sys.argv[1], Path(sys.argv[2]), os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_SHA"])
+        release_notes = None
+        if os.environ.get("REQUIRE_RELEASE_NOTES") == "true":
+            event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
+            release_notes = event.get("inputs", {}).get("release_notes", "")
+            require(isinstance(release_notes, str), "Enter release_notes as text.")
+        prepare(sys.argv[1], Path(sys.argv[2]), os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_SHA"],
+                release_notes=release_notes)
     except (KeyError, OSError, ValueError, zipfile.BadZipFile, subprocess.CalledProcessError) as error:
         sys.exit(f"Store release verification failed: {error}")

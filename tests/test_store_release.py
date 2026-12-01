@@ -54,6 +54,7 @@ class StoreReleaseTests(unittest.TestCase):
         if args[-1].endswith("/releases/tags/build-42"):
             bot = {"login": "github-actions[bot]"}
             return json.dumps({"prerelease": True, "draft": False, "author": bot,
+                               "body": "- Internal CI change (`abcd123`)\n\n### Downloads",
                                "assets": [{"name": path.name, "state": "uploaded", "uploader": bot}
                                           for path in self.assets.iterdir()]})
         self.fail(f"Unexpected command {args}")
@@ -75,8 +76,8 @@ class StoreReleaseTests(unittest.TestCase):
             return self.real_run(args, **kwargs)
         self.fail(f"Unexpected command {args}")
 
-    def promote(self):
-        PREPARE["prepare"]("build-42", self.download_dir, self.repository, self.commit)
+    def promote(self, release_notes=None):
+        PREPARE["prepare"]("build-42", self.download_dir, self.repository, self.commit, release_notes=release_notes)
 
     def write_evidence(self):
         (self.assets / PREPARE["REGRESSION_ASSET"]).write_text(json.dumps(self.results))
@@ -87,6 +88,20 @@ class StoreReleaseTests(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in (self.download_dir / "archives").iterdir()),
                          ["namida-ocr-chromium-2.0.42.zip", "namida-ocr-firefox-2.0.42.zip"])
         self.assertIn("version=2.0.42", self.output.read_text())
+        self.assertFalse((self.download_dir / "notes.txt").exists())
+
+    def test_preserves_manual_notes_and_ignores_prerelease_changelog(self):
+        self.write_evidence()
+        notes = "Hide the result popup in Settings.\n\n- Keep copying Japanese text 日本語.\n"
+        self.promote(notes)
+        self.assertEqual((self.download_dir / "notes.txt").read_bytes(), notes.encode("utf-8"))
+
+    def test_rejects_blank_and_oversized_notes_before_download(self):
+        for notes, error in [(" \n\t", "Enter release_notes"), ("a" * 3001, "at most 3,000")]:
+            with self.subTest(error=error), self.assertRaisesRegex(ValueError, error):
+                self.promote(notes)
+        self.assertFalse(self.download_dir.exists())
+        self.assertFalse(self.output.exists())
 
     def test_accepts_older_release_with_retained_test_results(self):
         self.promote()

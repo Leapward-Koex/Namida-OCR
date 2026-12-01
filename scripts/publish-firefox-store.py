@@ -160,6 +160,10 @@ def report_version(entry, version, action):
 
 
 def publish(amo, archive, source, version, release_notes):
+    if not release_notes.strip():
+        raise ValueError('Provide release notes for Firefox publishing.')
+    if len(release_notes) > MAX_NOTES_LENGTH:
+        raise ValueError(f'Firefox release notes must be {MAX_NOTES_LENGTH} characters or fewer.')
     with archive.open('rb') as archive_file:
         archive_digest = hashlib.file_digest(archive_file, 'sha256').hexdigest()
     reviewer_notes = (f'Namida OCR {version}. See the build instructions in the attached source archive. '
@@ -181,7 +185,7 @@ def publish(amo, archive, source, version, release_notes):
     if entry.get('approval_notes') != reviewer_notes or not entry.get('source'):
         raise RuntimeError(f'Could not confirm the tested ZIP and attached source for Firefox {version} on AMO')
     version_id = report_version(entry, version, action)
-    if release_notes and not (entry.get('release_notes') or {}).get('en-US'):
+    if not (entry.get('release_notes') or {}).get('en-US'):
         # Localized release notes require JSON and cannot be sent with the source file.
         amo.request('PATCH', f'{VERSIONS}{version_id}/', '--header', 'Content-Type: application/json',
                     '--data-binary', json.dumps({'release_notes': {'en-US': release_notes}}))
@@ -221,10 +225,7 @@ def main():
         if manifest['browser_specific_settings']['gecko']['id'] != ADDON_ID or manifest['version'] != args.version:
             raise ValueError('Firefox ZIP does not match the Namida AMO listing and selected version')
 
-        notes = args.notes.read_text(encoding='utf-8').strip()
-        if len(notes) > MAX_NOTES_LENGTH:
-            suffix = '\n\nSee GitHub for the full release notes.'
-            notes = notes[:MAX_NOTES_LENGTH - len(suffix)].rstrip() + suffix
+        notes = args.notes.read_bytes().decode('utf-8')
         publish(amo, args.archive, args.source, args.version, notes)
     except (KeyError, OSError, RuntimeError, ValueError, zipfile.BadZipFile) as error:
         action = 'authentication check' if args.check_auth else 'publishing'

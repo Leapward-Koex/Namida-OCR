@@ -39,9 +39,10 @@ class FirefoxPublishingTest(unittest.TestCase):
         self.addCleanup(summary.stop)
 
     def test_uploads_tested_zip_and_waits_for_validation_before_creating_version(self):
+        notes = 'Update notes.\n\n  Second paragraph.\n'
         self.amo.request.side_effect = [None, {**self.upload, 'processed': False}, self.upload, self.entry, {}]
         with patch.object(publisher.time, 'sleep'), patch('builtins.print') as output:
-            publisher.publish(self.amo, self.archive, self.source, self.version, 'Update notes.')
+            publisher.publish(self.amo, self.archive, self.source, self.version, notes)
 
         calls = self.amo.request.call_args_list
         self.assertEqual([call.args[0] for call in calls], ['GET', 'POST', 'GET', 'POST', 'PATCH'])
@@ -51,8 +52,17 @@ class FirefoxPublishingTest(unittest.TestCase):
         self.assertIn(publisher.file_form('source', self.source), calls[3].args)
         self.assertIn(f'upload={self.upload_id}', calls[3].args)
         self.assertIn(f'approval_notes={self.reviewer_notes}', calls[3].args)
-        self.assertEqual(json.loads(calls[4].args[-1]), {'release_notes': {'en-US': 'Update notes.'}})
+        self.assertEqual(json.loads(calls[4].args[-1]), {'release_notes': {'en-US': notes}})
         self.assertIn('awaiting AMO review', output.call_args.args[0])
+
+    def test_rejects_missing_or_oversize_release_notes_before_contacting_amo(self):
+        for notes, message in [
+            (' \n ', 'Provide release notes'),
+            ('x' * (publisher.MAX_NOTES_LENGTH + 1), '3000 characters or fewer'),
+        ]:
+            with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
+                publisher.publish(self.amo, self.archive, self.source, self.version, notes)
+        self.amo.request.assert_not_called()
 
     def test_retries_only_missing_release_notes_for_the_same_tested_zip(self):
         self.amo.request.side_effect = [self.entry, {}]
@@ -63,6 +73,12 @@ class FirefoxPublishingTest(unittest.TestCase):
         self.assertEqual([call.args[0] for call in calls], ['GET', 'PATCH'])
         self.assertTrue(calls[1].args[1].endswith('/versions/741/'))
         self.assertIn('already submitted', output.call_args.args[0])
+
+    def test_preserves_existing_release_notes_for_the_same_tested_zip(self):
+        self.amo.request.return_value = {**self.entry, 'release_notes': {'en-US': 'Existing notes.'}}
+        with patch('builtins.print'):
+            publisher.publish(self.amo, self.archive, self.source, self.version, 'Different notes.')
+        self.amo.request.assert_called_once_with('GET', f'{publisher.VERSIONS}{self.version}/', allow_missing=True)
 
     def test_refuses_an_existing_version_from_a_different_zip(self):
         self.archive.open.return_value = io.BytesIO(b'other archive')

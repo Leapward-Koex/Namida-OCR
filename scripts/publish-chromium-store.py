@@ -260,25 +260,29 @@ def main():
     parser.add_argument("--check-auth", action="store_true", help="Check access using a read-only request.")
     parser.add_argument("--archive", type=Path)
     parser.add_argument("--version")
-    parser.add_argument("--notes", type=Path)
+    parser.add_argument("--notes", type=Path, help="Release notes file for Edge publishing.")
     args = parser.parse_args()
     publish_args = (args.archive, args.version, args.notes)
     if args.check_auth:
         if any(publish_args):
             parser.error("--check-auth cannot be combined with publishing arguments.")
-    elif not all(publish_args):
-        parser.error("--archive, --version and --notes are required for publishing.")
+    elif not args.archive or not args.version:
+        parser.error("--archive and --version are required for publishing.")
+    elif args.store == "edge" and not args.notes:
+        parser.error("--notes is required for Edge publishing.")
 
     try:
         if args.check_auth:
             outcome = check_chrome_auth() if args.store == "chrome" else check_edge_auth()
         else:
             version_parts(args.version)
-            if not args.archive.is_file() or not args.notes.is_file():
-                raise PublishError("The verified ZIP and release notes are required.")
+            if not args.archive.is_file():
+                raise PublishError("The verified ZIP is required.")
             if args.store == "chrome":
                 outcome = publish_chrome(args.archive, args.version)
             else:
+                if not args.notes.is_file():
+                    raise PublishError("The release notes file is required for Edge publishing.")
                 outcome = publish_edge(args.archive, args.version, args.notes.read_bytes())
     except PublishError as error:
         action = "authentication" if args.check_auth else "promotion"
