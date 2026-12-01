@@ -1,0 +1,169 @@
+name: Publish to browser stores
+
+on:
+  workflow_dispatch:
+    inputs:
+      build:
+        description: Tested prerelease tag (required except in configuration-only mode)
+        type: string
+        required: false
+      target:
+        description: Store to check or publish to
+        type: choice
+        options: [all, chrome, edge, firefox]
+        default: all
+      verify_only:
+        description: Verify packages and prepare Firefox review source without submitting
+        type: boolean
+        default: false
+      configuration_only:
+        description: Check variables and secrets without a build tag or store calls
+        type: boolean
+        default: false
+
+permissions:
+  actions: read
+  contents: read
+  id-token: write
+
+concurrency:
+  group: publish-browser-stores
+  queue: max
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    environment: Production
+    steps:
+      - uses: actions/checkout@v4
+        if: '!inputs.configuration_only'
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        if: '!inputs.configuration_only'
+        with:
+          python-version: '3.12'
+      - name: Verify tested release archives
+        id: verify
+        if: '!inputs.configuration_only'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.build }}
+        run: |
+          staging="$RUNNER_TEMP/store-release"
+          echo "STAGING=$staging" >> "$GITHUB_ENV"
+          python scripts/prepare-store-release.py "$RELEASE_TAG" "$staging"
+      - name: Package Firefox source for Mozilla review
+        if: steps.verify.outcome == 'success' && (inputs.target == 'all' || inputs.target == 'firefox')
+        env:
+          SOURCE_COMMIT: ${{ steps.verify.outputs.commit }}
+          VERSION: ${{ steps.verify.outputs.version }}
+        run: |
+          python scripts/package-firefox-review-source.py "$SOURCE_COMMIT" "$STAGING/firefox-source.zip" \
+            "$STAGING/archives/namida-ocr-firefox-$VERSION.zip"
+      - name: Record verification-only result
+        if: inputs.verify_only && steps.verify.outcome == 'success'
+        run: echo 'Verification only. No store submissions were made.' >> "$GITHUB_STEP_SUMMARY"
+      - name: Check selected store configuration
+        id: configuration
+        if: inputs.configuration_only || !inputs.verify_only
+        env:
+          TARGET: ${{ inputs.target }}
+          CHROME_PUBLISHER_ID: ${{ vars.CHROME_PUBLISHER_ID }}
+          CHROME_SERVICE_ACCOUNT: ${{ vars.CHROME_SERVICE_ACCOUNT }}
+          CHROME_WORKLOAD_IDENTITY_PROVIDER: ${{ vars.CHROME_WORKLOAD_IDENTITY_PROVIDER }}
+          EDGE_PRODUCT_ID: ${{ vars.EDGE_PRODUCT_ID }}
+          EDGE_CLIENT_ID: ${{ vars.EDGE_CLIENT_ID }}
+          EDGE_API_KEY: ${{ secrets.EDGE_API_KEY }}
+          AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
+          AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+        run: |
+          case "$TARGET" in
+            all|chrome|edge|firefox) ;;
+            *) echo '::error::Invalid store target'; exit 1 ;;
+          esac
+          credentials=()
+          if [[ "$TARGET" == all || "$TARGET" == chrome ]]; then
+            credentials+=(CHROME_PUBLISHER_ID CHROME_SERVICE_ACCOUNT CHROME_WORKLOAD_IDENTITY_PROVIDER)
+          fi
+          if [[ "$TARGET" == all || "$TARGET" == edge ]]; then
+            credentials+=(EDGE_PRODUCT_ID EDGE_CLIENT_ID EDGE_API_KEY)
+          fi
+          if [[ "$TARGET" == all || "$TARGET" == firefox ]]; then
+            credentials+=(AMO_JWT_ISSUER AMO_JWT_SECRET)
+          fi
+          guid='^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$'
+          declare -A formats=(
+            [CHROME_PUBLISHER_ID]="$guid"
+            [CHROME_SERVICE_ACCOUNT]='^[^@[:space:]]+@[^@[:space:]]+\.iam\.gserviceaccount\.com$'
+            [CHROME_WORKLOAD_IDENTITY_PROVIDER]='^projects/[0-9]+/locations/global/workloadIdentityPools/[a-z0-9-]+/providers/[a-z0-9-]+$'
+            [EDGE_PRODUCT_ID]="$guid"
+          )
+          invalid=0
+          for name in "${credentials[@]}"; do
+            value="${!name}"
+            if [[ ! "$value" =~ [^[:space:]] ]]; then
+              echo "::error::Missing Production configuration: $name"
+              invalid=1
+            elif [[ -n "${formats[$name]:-}" && ! "$value" =~ ${formats[$name]} ]]; then
+              echo "::error::Invalid format for Production variable: $name"
+              invalid=1
+            fi
+          done
+          if (( invalid )); then exit 1; fi
+          echo "Production configuration passed for $TARGET (${#credentials[@]} entries)." >> "$GITHUB_STEP_SUMMARY"
+      - name: Authenticate to Chrome Web Store
+        id: chrome-auth
+        if: >-
+          !inputs.configuration_only && !inputs.verify_only &&
+          steps.verify.outcome == 'success' && steps.configuration.outcome == 'success' &&
+          (inputs.target == 'all' || inputs.target == 'chrome')
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ vars.CHROME_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.CHROME_SERVICE_ACCOUNT }}
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/chromewebstore
+          create_credentials_file: false
+          export_environment_variables: false
+      - name: Submit to Chrome Web Store
+        if: steps.chrome-auth.outcome == 'success'
+        env:
+          VERSION: ${{ steps.verify.outputs.version }}
+          CHROME_PUBLISHER_ID: ${{ vars.CHROME_PUBLISHER_ID }}
+          CHROME_ACCESS_TOKEN: ${{ steps.chrome-auth.outputs.access_token }}
+        run: |
+          python scripts/publish-chromium-store.py chrome --version "$VERSION" \
+            --archive "$STAGING/archives/namida-ocr-chromium-$VERSION.zip" --notes "$STAGING/notes.txt"
+      - name: Submit to Microsoft Edge Add-ons
+        if: >-
+          !cancelled() && !inputs.configuration_only && !inputs.verify_only &&
+          steps.verify.outcome == 'success' && steps.configuration.outcome == 'success' &&
+          (inputs.target == 'all' || inputs.target == 'edge')
+        env:
+          VERSION: ${{ steps.verify.outputs.version }}
+          EDGE_PRODUCT_ID: ${{ vars.EDGE_PRODUCT_ID }}
+          EDGE_CLIENT_ID: ${{ vars.EDGE_CLIENT_ID }}
+          EDGE_API_KEY: ${{ secrets.EDGE_API_KEY }}
+        run: |
+          python scripts/publish-chromium-store.py edge --version "$VERSION" \
+            --archive "$STAGING/archives/namida-ocr-chromium-$VERSION.zip" --notes "$STAGING/notes.txt"
+      - name: Submit to Firefox Add-ons
+        if: >-
+          !cancelled() && !inputs.configuration_only && !inputs.verify_only &&
+          steps.verify.outcome == 'success' && steps.configuration.outcome == 'success' &&
+          (inputs.target == 'all' || inputs.target == 'firefox')
+        env:
+          VERSION: ${{ steps.verify.outputs.version }}
+          AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
+          AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+        run: |
+          python scripts/publish-firefox-store.py --version "$VERSION" --notes "$STAGING/notes.txt" \
+            --archive "$STAGING/archives/namida-ocr-firefox-$VERSION.zip" --source "$STAGING/firefox-source.zip"

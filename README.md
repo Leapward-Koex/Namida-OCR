@@ -108,11 +108,49 @@ The popup and manifest `version_name` display `Build 42.1 (abcdef012345)`, inclu
 
 Local builds need no environment setup: they use numeric version `2.0.0` and show their commit plus a modified-checkout marker. `--env build_number=<numeric version>` remains available for local packaging. CI sets `NAMIDA_BUILD_SEQUENCE` and `NAMIDA_BUILD_ATTEMPT`; manual numeric overrides are rejected there. The npm package version is not used as the extension release version.
 
-ZIPs have `manifest.json` at their root. Chromium packages serve Chrome and Edge; Firefox retains its smaller detector bundle. These are unsigned distribution packages, not automatic browser-store submissions: Chromium can load the extracted directory in developer mode, and Firefox requires temporary loading or Mozilla signing for normal installation. The extension's offline runtime is unchanged.
+ZIPs have `manifest.json` at their root. Chromium packages serve Chrome and Edge, and Firefox retains its smaller detector bundle. Chromium can load the extracted directory in developer mode. The Firefox ZIP requires temporary loading or Mozilla signing for normal installation. CI also attaches `browser-regression.json` with the tested ZIP hashes for store promotion.
 
 Tesseract language assets are packaged as uncompressed `libs/tesseract-lang/jpn.traineddata` and `jpn_vert.traineddata` for all browsers because Edge Add-ons rejects the `.gz` files. The release ZIP still compresses these assets for distribution. Tesseract and experimental Scribe load the same local model data with `gzip: false`; OCR quality is unchanged.
 
 Run `npm run test:build` and `python -m unittest discover -s tests -p test_release_archives.py` to check version ordering and release packaging guards. After a default production build, `node scripts/verify-extension-build.cjs dist chrome` (or `firefox`) checks the generated identity and bundle.
+
+### Publish a tested build to the browser stores
+
+In GitHub Actions, open **Publish to browser stores**, select **Run workflow** on `master`, and enter a `build-<run number>` prerelease tag. The default target **all** submits updates to the three existing listings. Select **verify_only** to check the packages and prepare the Firefox review source without authenticating to the stores or submitting updates.
+
+Select **configuration_only** to check that the selected target's variables and secrets are available to CI and that the Chrome identifiers and Edge product ID have the expected formats. Leave the build tag blank for this check. It takes precedence over **verify_only** and ends before any store authentication.
+
+The workflow verifies the successful build run, the release checksums, and the exact ZIP that passed each browser regression. Older prereleases are eligible while their original test artifacts are available. If the artifacts have expired, select a newer build that carries the browser evidence in its release assets. Firefox also receives a source archive from the tested commit and build instructions.
+
+#### One-time credential setup
+
+Open the `Production` GitHub environment under **Settings → Environments**, and restrict its deployment branches to `master`. Add the following environment variables and secrets. [GitHub environment setup](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments)
+
+| Store | Environment variables | Environment secrets |
+| --- | --- | --- |
+| Chrome Web Store | `CHROME_PUBLISHER_ID`, `CHROME_SERVICE_ACCOUNT`, `CHROME_WORKLOAD_IDENTITY_PROVIDER` | None |
+| Microsoft Edge Add-ons | `EDGE_PRODUCT_ID`, `EDGE_CLIENT_ID` | `EDGE_API_KEY` |
+| Firefox Add-ons | None | `AMO_JWT_ISSUER`, `AMO_JWT_SECRET` |
+
+- **Chrome.** Enable the Chrome Web Store API and IAM Service Account Credentials API in the Google Cloud project. Add the service account email in the Chrome Web Store Developer Dashboard and copy the publisher ID from **Publisher → Settings**. Use that email as `CHROME_SERVICE_ACCOUNT` and the GitHub OIDC provider's full resource name as `CHROME_WORKLOAD_IDENTITY_PROVIDER` (`projects/PROJECT_NUMBER/locations/global/workloadIdentityPools/POOL/providers/PROVIDER`). Give the provider's repository principal `roles/iam.workloadIdentityUser` on the service account. [Chrome service account setup](https://developer.chrome.com/docs/webstore/service-accounts) · [Workload Identity Federation setup](https://github.com/google-github-actions/auth#workload-identity-federation-through-a-service-account)
+- **Edge.** Open **Publish API** in Partner Center and obtain the v1.1 client ID and API key. Set `EDGE_PRODUCT_ID` to the GUID for Namida OCR in Partner Center. [Microsoft credential setup](https://learn.microsoft.com/en-us/microsoft-edge/extensions/update/api/using-addons-api)
+- **Firefox.** Generate the JWT issuer and secret in the Mozilla Add-ons Developer Hub using an account that can update the existing Namida OCR listing. [Mozilla API credentials](https://addons.mozilla.org/developers/addon/api/key/)
+
+For Chrome federation, use issuer `https://token.actions.githubusercontent.com`. Map `google.subject=assertion.sub`, `attribute.repository_id=assertion.repository_id`, `attribute.ref=assertion.ref`, and `attribute.workflow_ref=assertion.workflow_ref`. Use this provider condition for Namida. [GitHub OIDC claims](https://docs.github.com/en/actions/reference/security/oidc)
+
+```text
+assertion.repository_id == '909502687' &&
+assertion.ref == 'refs/heads/master' &&
+assertion.workflow_ref == 'Leapward-Koex/Namida-OCR/.github/workflows/publish-stores.yml@refs/heads/master'
+```
+
+Grant the service account binding to `principalSet://iam.googleapis.com/projects/PROJECT_NUMBER/locations/global/workloadIdentityPools/POOL/attribute.repository_id/909502687`.
+
+#### Store results and retries
+
+The Actions summary shows the verified hashes and each store's submission result. Review and publication happen on each store's own timeline. The Edge API confirms submission for certification. Check Partner Center for the certification outcome and resolve any existing Edge draft before running the workflow, because the API submits the current draft and any listing edits it contains. [Edge publishing API](https://learn.microsoft.com/en-us/microsoft-edge/extensions/update/api/addons-api-reference)
+
+If one store fails, check its dashboard for an existing draft or submission, then dispatch the same tested tag with that store as the target if another attempt is needed. Compare the ZIP hashes with the first attempt. Build reruns retain the numeric version and may replace GitHub release assets, so use a new numbered build for a package that changed after submission.
 
 ### Run the release regression suite locally
 

@@ -18,7 +18,7 @@ class ReleaseArchiveTests(unittest.TestCase):
                                          ('firefox', 'firefox', 'mobile_det_server_rec')]:
             info = dict(version=version, versionName=f'Build 42.{attempt}', commit=commit, dirty=dirty,
                         browser=browser, paddleOcrModelVariant=variant_override or variant,
-                        sequence=42, attempt=attempt, runId='77')
+                        sequence=42, attempt=attempt, runId='77', tag='build-42')
             content = {
                 'manifest.json': json.dumps(dict(version=version, version_name=info['versionName'])),
                 'build-info.json': json.dumps(info),

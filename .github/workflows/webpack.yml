@@ -43,6 +43,7 @@ jobs:
       - run: node --test tests/tesseract-backend.test.mjs
       - run: python -m unittest discover -s tests -p test_paddle_dictionary.py
       - run: python -m unittest discover -s tests -p test_release_archives.py
+      - run: python -m unittest discover -s tests -p 'test_*store*.py'
 
   build:
     needs: quality
@@ -217,6 +218,9 @@ jobs:
             ' "browser-results/browser-regression-$browser/summary.json")"
             printf '%s  %s\n' "$digest" "release-assets/namida-ocr-${asset}-${BUILD_VERSION}.zip" | sha256sum --check
           done
+          jq -s 'map({browser, status, archiveSha256})' \
+            browser-results/browser-regression-{chrome,edge,firefox}/summary.json \
+            > release-assets/browser-regression.json
       - name: Generate changelog and publish prerelease
         env:
           GH_TOKEN: ${{ github.token }}
@@ -253,11 +257,11 @@ jobs:
               printf 'Changes since [%s](%s/%s/compare/%s...%s):\n\n' "$previous_tag" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$previous_tag" "$GITHUB_SHA"
             fi
             git log "$commit_range" --first-parent --pretty=format:'- %s (`%h`)'
-            printf '\n\n### Downloads\n\n- Chromium ZIP for Chrome and Edge\n- Firefox ZIP (unsigned; temporary loading or Mozilla signing required)\n- SHA256SUMS for verification\n'
+            printf '\n\n### Downloads\n\n- Chromium ZIP for Chrome and Edge\n- Firefox ZIP (unsigned; temporary loading or Mozilla signing required)\n- SHA256SUMS and browser-regression.json for verification\n'
             printf '\nEach ZIP contains manifest.json at its root and build-info.json identifying its source and build attempt.\n'
           } > "$notes"
           (cd release-assets && sha256sum *.zip > SHA256SUMS)
-          assets=(release-assets/*.zip release-assets/SHA256SUMS)
+          assets=(release-assets/*.zip release-assets/SHA256SUMS release-assets/browser-regression.json)
           title="Namida build $GITHUB_RUN_NUMBER (${GITHUB_SHA::12})"
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" "${assets[@]}" --clobber

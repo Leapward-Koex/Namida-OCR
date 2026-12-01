@@ -1,0 +1,82 @@
+import importlib.util
+import io
+import json
+from pathlib import Path
+import unittest
+from unittest.mock import Mock, patch
+
+
+SCRIPT = Path(__file__).resolve().parents[1] / 'scripts' / 'publish-firefox-store.py'
+SPEC = importlib.util.spec_from_file_location('publish_firefox_store', SCRIPT)
+publisher = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(publisher)
+
+
+class FirefoxPublishingTest(unittest.TestCase):
+    version = '2.0.100'
+    upload_id = '0123456789abcdef0123456789abcdef'
+    reviewer_notes = (
+        'Namida OCR 2.0.100. See the build instructions in the attached source archive. '
+        'Unsigned Firefox ZIP SHA-256: 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08'
+    )
+
+    def setUp(self):
+        self.archive = Mock(spec=Path)
+        self.archive.open.return_value = io.BytesIO(b'test')
+        self.archive.resolve.return_value = Path('tested firefox.zip')
+        self.source = Path('source.zip')
+        self.amo = Mock()
+        self.upload = {
+            'uuid': self.upload_id, 'channel': 'listed', 'version': self.version,
+            'processed': True, 'valid': True, 'submitted': False,
+        }
+        self.entry = {
+            'id': 741, 'version': self.version, 'channel': 'listed', 'file': {'status': 'unreviewed'},
+            'approval_notes': self.reviewer_notes, 'source': 'attached', 'release_notes': None,
+        }
+        summary = patch.dict('os.environ', {'GITHUB_STEP_SUMMARY': ''})
+        summary.start()
+        self.addCleanup(summary.stop)
+
+    def test_uploads_tested_zip_and_waits_for_validation_before_creating_version(self):
+        self.amo.request.side_effect = [None, {**self.upload, 'processed': False}, self.upload, self.entry, {}]
+        with patch.object(publisher.time, 'sleep'), patch('builtins.print') as output:
+            publisher.publish(self.amo, self.archive, self.source, self.version, 'Update notes.')
+
+        calls = self.amo.request.call_args_list
+        self.assertEqual([call.args[0] for call in calls], ['GET', 'POST', 'GET', 'POST', 'PATCH'])
+        self.assertIn('upload=@"tested firefox.zip"', calls[1].args)
+        self.assertIn('channel=listed', calls[1].args)
+        self.assertEqual(calls[2].args[1], f'/upload/{self.upload_id}/')
+        self.assertIn(publisher.file_form('source', self.source), calls[3].args)
+        self.assertIn(f'upload={self.upload_id}', calls[3].args)
+        self.assertIn(f'approval_notes={self.reviewer_notes}', calls[3].args)
+        self.assertEqual(json.loads(calls[4].args[-1]), {'release_notes': {'en-US': 'Update notes.'}})
+        self.assertIn('awaiting AMO review', output.call_args.args[0])
+
+    def test_retries_only_missing_release_notes_for_the_same_tested_zip(self):
+        self.amo.request.side_effect = [self.entry, {}]
+        with patch('builtins.print') as output:
+            publisher.publish(self.amo, self.archive, self.source, self.version, 'Update notes.')
+
+        calls = self.amo.request.call_args_list
+        self.assertEqual([call.args[0] for call in calls], ['GET', 'PATCH'])
+        self.assertTrue(calls[1].args[1].endswith('/versions/741/'))
+        self.assertIn('already submitted', output.call_args.args[0])
+
+    def test_refuses_an_existing_version_from_a_different_zip(self):
+        self.archive.open.return_value = io.BytesIO(b'other archive')
+        self.amo.request.return_value = self.entry
+        with self.assertRaisesRegex(RuntimeError, 'Could not confirm the tested ZIP'):
+            publisher.publish(self.amo, self.archive, self.source, self.version, 'Update notes.')
+        self.amo.request.assert_called_once()
+
+    def test_does_not_create_version_if_validation_rejects_the_upload(self):
+        self.amo.request.side_effect = [None, {**self.upload, 'valid': False}]
+        with self.assertRaisesRegex(RuntimeError, 'AMO rejected upload validation'):
+            publisher.publish(self.amo, self.archive, self.source, self.version, 'Update notes.')
+        self.assertEqual([call.args[0] for call in self.amo.request.call_args_list], ['GET', 'POST'])
+
+
+if __name__ == '__main__':
+    unittest.main()
