@@ -9,7 +9,7 @@ const tokens: FuriganaToken[] = [
     { surface: 'かな', reading: 'カナ' },
 ];
 
-test('shows and copies plain OCR immediately, and applies readings only to the active result', async ({ page, context, serviceWorker, extensionId }) => {
+test('copies OCR with the popup on or off and applies readings only to the active result', async ({ page, context, serviceWorker, extensionId }) => {
     await serviceWorker.evaluate(() => chrome.storage.sync.set({
         OcrBackend: 'paddleonnx', UpscalingMode: 'none', FuriganaType: 'none',
         SaveOcrCrop: false, ShowSpeakButton: false, WindowTimeout: '-1',
@@ -83,6 +83,22 @@ test('shows and copies plain OCR immediately, and applies readings only to the a
     await expect(result.locator('rt')).toHaveCount(0);
     await replyWithReadings();
     await expect(result.locator('rt')).toHaveText('ニホンゴ');
+
+    const popup = await context.newPage();
+    await popup.goto(`chrome-extension://${extensionId}/ui/popup.html`);
+    const showPopup = popup.getByRole('checkbox', { name: 'Show recognized text popup' });
+    await expect(showPopup).toBeChecked();
+    await showPopup.uncheck();
+    const floatingWindow = page.getByTestId('namida-floating-window');
+    await expect(floatingWindow).toHaveCount(0);
+
+    await popup.reload();
+    await expect(popup.locator('#ocr-backend')).toHaveValue('paddleonnx');
+    await expect(showPopup).not.toBeChecked();
+    await page.bringToFront();
+    await snip('katakana');
+    await expect.poll(progress).toEqual({ copies: [text, text, text, text, text], requested: [text, text, text] });
+    await expect(floatingWindow).toHaveCount(0);
     await cdp.detach();
 });
 

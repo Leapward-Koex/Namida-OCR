@@ -42,7 +42,7 @@ When changing permissions, background execution, popup behavior, or shortcut flo
 ## Offline and No-Server Rules
 
 - OCR, upscaling, and furigana generation are expected to run locally from the extension bundle.
-- Build the compact Kuromoji dictionary from the installed IPADIC assets using `scripts/compact-kuromoji-dictionary.cjs`. Keep the `.dat.zg` filenames and bundled license notices. Preserve the vocabulary, readings, and costs that determine token selection. Load it only for enabled furigana, using browser-native gzip decompression where available. Plain clipboard text and the floating result must be available while readings load.
+- Build the compact Kuromoji dictionary from the installed IPADIC assets using `scripts/compact-kuromoji-dictionary.cjs`. Keep the `.dat.zg` filenames and bundled license notices. Preserve the vocabulary, readings, and costs that determine token selection. Load it only when both the recognized text popup and furigana are enabled, using browser-native gzip decompression where available. Plain clipboard text and the floating result must be available while readings load.
 - Keep traineddata, WASM, and model assets bundled locally. Do not switch this project to CDN downloads or server-backed OCR.
 - Package Tesseract language data as uncompressed `libs/tesseract-lang/*.traineddata` for every browser to avoid Edge Add-ons rejecting `.gz` assets. If a source model is gzipped, decompress it during the build. Keep both Tesseract and experimental Scribe worker options at `gzip: false`.
 - Firefox's Tesseract worker retries a failed Work Offline fetch of its own bundled language data through XMLHttpRequest. Exercise this on a fresh packaged install so cached models cannot mask a loading failure.
@@ -87,6 +87,7 @@ Playwright exercises the Chromium extension harness. The separate release suite 
 
 ## OCR Test Expectations
 
+- The recognized text popup is enabled by default. When disabled, OCR still copies successful results to the clipboard and skips the floating progress, result, and error states.
 - The default OCR model is `jpn_vert`.
 - The optional `scribejs` backend is experimental. Treat timeouts or missing OCR output as runtime integration failures first, not as OCR-quality regressions.
 - The optional `paddleonnx` backend is experimental and runs pure PaddleOCR ONNX inference with no Tesseract fallback. Investigate startup/session failures and unexpected missing regions or empty output on known-text fixtures as integration issues first. A blank image should return no text.

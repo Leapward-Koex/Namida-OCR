@@ -16,8 +16,8 @@
       <ol style="margin-bottom: 10px;">
         <li>Press <span id="shortcut-key">...</span> to show the snipping tool</li>
         <li>Drag the curson to make a selection around a block of text</li>
-        <li>View the recognized text in the bottom right of the page. Text is also automatically copied to the
-          clipboard.
+        <li>Recognized text is copied to the clipboard and appears in the bottom right of the page if the popup is
+          enabled.
         </li>
       </ol>
       <Button id="change-shortcut">Change shortcut key</Button>
@@ -25,6 +25,10 @@
 
     <div class="section">
       <h2>General</h2>
+      <div class="inline-setting">
+        <input id="show-recognized-text-popup" type="checkbox" />
+        <label for="show-recognized-text-popup">Show recognized text popup</label>
+      </div>
       <label for="window-timeout">Floating window timeout</label>
       <select id="window-timeout">
         <option value="10000" selected>10 Seconds</option>

@@ -27,7 +27,7 @@
   Upon successful OCR, the recognized text is automatically copied to your clipboard so you can quickly paste it into a dictionary or translation tool.
 
 - **Furigana**  
-  Display Hiragana or Katakana readings using the bundled Kuromoji dictionary. Recognized text appears and is copied immediately, then readings are added to the floating result. With Furigana set to None, the extension skips dictionary loading and tokenization.
+  Display Hiragana or Katakana readings using the bundled Kuromoji dictionary. When the popup is enabled, recognized text appears immediately and readings are added as they become available. The extension skips dictionary loading and tokenization when the popup is disabled or Furigana is set to None.
 
 - **Text-to-Speech (TTS)**  
   Namida OCR includes the option to speak the recognized text aloud using your browser’s TTS engine.  
@@ -57,6 +57,8 @@
    If enabled in settings, you can speak the recognized text aloud using your browser’s TTS capabilities. Simply click the "Speak" button in the recognition window.
 
 ## Settings
+
+- **Show recognized text popup** is enabled by default. Turn it off to copy recognized text to the clipboard without showing the floating window.
 
 - **Furigana display**  
   - **None** – Display no additional kana above kanji

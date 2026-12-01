@@ -20,14 +20,14 @@ async function flush() {
     for (let index = 0; index < 20; index += 1) await Promise.resolve();
 }
 
-test('capture honors the manual setting only on the engines that offer it', async () => {
+test('capture settings apply manual upscaling by backend and default the result popup to on', async () => {
     const stored = {};
     const upscale = { None: 0, Canvas: 1, TensorFlow: 2 };
     const context = vm.createContext({
         exports: {}, __NAMIDA_OCR_MODEL__: 'jpn_vert', __NAMIDA_OCR_BACKEND__: 'tesseract',
         require: name => name === './UpscaleMethod' ? { UpscaleMethod: upscale } : {},
         chrome: { runtime: {}, storage: { sync: { get(keys, callback) {
-            assert.deepEqual(Array.from(keys), ['OcrBackend', 'UpscalingMode']);
+            assert.deepEqual(Array.from(keys), ['OcrBackend', 'UpscalingMode', 'ShowRecognizedTextPopup']);
             callback(stored);
         } } } },
     });
@@ -39,8 +39,11 @@ test('capture honors the manual setting only on the engines that offer it', asyn
             const settings = await context.exports.Settings.getCaptureSettings();
             assert.equal(settings.backend, engine ?? 'tesseract');
             assert.equal(settings.upscale, engine === 'paddleonnx' ? 0 : manual);
+            assert.equal(settings.showRecognizedTextPopup, true);
         }
     }
+    stored.ShowRecognizedTextPopup = false;
+    assert.equal((await context.exports.Settings.getCaptureSettings()).showRecognizedTextPopup, false);
 });
 
 test('removes the overlay before calling selection completion and preserves border/DPR geometry', () => {
@@ -199,58 +202,93 @@ test('nested capture restorers are idempotent and keep existing or newly created
     assert.equal(newlyCreated.style.visibility, '');
 });
 
-for (const backend of ['paddleonnx', 'tesseract']) {
-    for (const captureFails of [false, true]) {
-    test(`restores previous UI after ${backend} capture ${captureFails ? 'failure' : 'success'} and preserves output policy`, async () => {
+for (const [backend, captureFails, showRecognizedTextPopup, disableDuring] of [
+    ['paddleonnx', false, true],
+    ['paddleonnx', true, true],
+    ['tesseract', false, true],
+    ['tesseract', true, true],
+    ['paddleonnx', false, false],
+    ['paddleonnx', true, false],
+    ['paddleonnx', false, true, 'capture'],
+    ['paddleonnx', true, true, 'capture'],
+    ['paddleonnx', false, true, 'recognition'],
+]) {
+    const popupMode = disableDuring ? `disabled during ${disableDuring}` : showRecognizedTextPopup ? 'on' : 'off';
+    test(`preserves ${backend} capture ${captureFails ? 'failure' : 'success'} with the popup ${popupMode}`, async () => {
         const events = [];
         let snipListener;
+        let settingsListener;
         let rejectPreload;
         const preload = new Promise((_, reject) => { rejectPreload = reject; });
         let selectionCallback;
         let completeCapture;
+        let completeRecognition;
         let shownText;
         let copiedText;
-        let previousWindowVisible = true;
+        let furiganaTypeRead = false;
+        let furigana;
+        let popupAttached = showRecognizedTextPopup;
+        let popupHiddenForCapture = false;
         const captured = new Promise((resolve) => { completeCapture = resolve; });
+        const recognized = new Promise((resolve) => { completeRecognition = resolve; });
+        const popupKey = 'ShowRecognizedTextPopup';
         const modules = {
-            'webextension-polyfill': { runtime: {
-                onMessage: { addListener(callback) { snipListener = callback; } },
-                sendMessage(message) { assert.equal(message.action, actions.PreloadOcr); events.push('preload'); return preload; },
-            } },
+            'webextension-polyfill': {
+                runtime: {
+                    onMessage: { addListener(callback) { snipListener = callback; } },
+                    sendMessage(message) { assert.equal(message.action, actions.PreloadOcr); events.push('preload'); return preload; },
+                },
+                storage: { onChanged: { addListener(callback) { settingsListener = callback; } } },
+            },
             '../interfaces/message': { NamidaMessageAction: actions },
             './SnippingOverlay': { SnipOverlay: class {
                 constructor(callback) { selectionCallback = callback; }
                 show() { events.push('overlay'); }
             } },
             './SaveHandler': { SaveHandler: class {} },
-            '../background/TesseractOcrHandler': { TesseractOcrHandler: class { async recognizeFromContent(data, engine) { assert.equal(data, 'crop'); assert.equal(engine, backend); events.push('recognize'); return '日本語 OCR 2026'; } } },
+            '../background/TesseractOcrHandler': { TesseractOcrHandler: class { async recognizeFromContent(data, engine) {
+                assert.equal(data, 'crop');
+                assert.equal(engine, backend);
+                events.push('recognize');
+                return recognized;
+            } } },
             './ScreenshotHandler': { ScreenshotHandler: class { async captureAndCrop(method, engine) {
                 assert.equal(method, backend === 'paddleonnx' ? 0 : 2);
                 assert.equal(engine, backend);
                 events.push('capture-start');
-                assert.equal(previousWindowVisible, false);
+                assert.ok(!popupAttached || popupHiddenForCapture);
                 await captured;
-                assert.equal(previousWindowVisible, false);
+                assert.ok(!popupAttached || popupHiddenForCapture);
                 events.push('capture-end');
                 if (captureFails) throw new Error('Capture failed');
                 return 'crop';
             } } },
-            '../interfaces/Storage': { Settings: { async getCaptureSettings() { return { backend, upscale: backend === 'paddleonnx' ? 0 : 2 }; }, async getSaveOcrCrop() { return false; }, async getFuriganaType() { return 0; } } },
+            '../interfaces/Storage': {
+                DEFAULT_SHOW_RECOGNIZED_TEXT_POPUP: true,
+                StorageKey: { ShowRecognizedTextPopup: popupKey },
+                Settings: {
+                    async getCaptureSettings() { return { backend, upscale: backend === 'paddleonnx' ? 0 : 2, showRecognizedTextPopup }; },
+                    async getSaveOcrCrop() { return false; },
+                    async getFuriganaType() { furiganaTypeRead = true; return 1; },
+                },
+            },
             './ClipboardHandler': { ClipboardHandler: { copyText(text) { copiedText = text; } } },
             './FloatingWindowHandler': { FloatingWindow: class {
-                static showResult(text) { shownText = text; events.push('result'); return 1; }
+                static showResult(text) { popupAttached = true; shownText = text; events.push('result'); return 1; }
+                static removeWindow() { popupAttached = false; events.push('dismiss'); }
                 static hideForCapture() {
                     events.push('hide');
-                    previousWindowVisible = false;
-                    return () => { previousWindowVisible = true; events.push('restore'); };
+                    popupHiddenForCapture = true;
+                    return () => { popupHiddenForCapture = false; events.push('restore'); };
                 }
-                static showStatus() { assert.equal(previousWindowVisible, true); events.push('status'); }
-                static showFailure() { assert.equal(previousWindowVisible, true); events.push('failure'); }
+                static showStatus() { assert.equal(popupHiddenForCapture, false); popupAttached = true; events.push('status'); }
+                static showFailure() { assert.equal(popupHiddenForCapture, false); popupAttached = true; events.push('failure'); }
+                static addFurigana(resultId, tokens, type) { furigana = { resultId, tokens, type }; }
             } },
             './TextProcessorHandler': { TextProcessorHandler: { removeSpaces(text) { return text.replace(/ /g, ''); } } },
             '../background/FuriganaHandler': {
-                FuriganaType: { None: 0 },
-                FuriganaHandler: { async generateFuriganaFromContent() { assert.fail('Furigana is off'); } },
+                FuriganaType: { None: 0, Hiragana: 1 },
+                FuriganaHandler: { async generateFuriganaFromContent(text) { return [{ surface: text }]; } },
             },
         };
         const context = vm.createContext({ exports: {}, console: quietConsole, require(name) { assert.ok(name in modules, name); return modules[name]; } });
@@ -260,24 +298,52 @@ for (const backend of ['paddleonnx', 'tesseract']) {
         assert.deepEqual(events, ['overlay', 'preload']);
         events.length = 0;
         const result = selectionCallback({ left: 0, top: 0, width: 20, height: 20 });
+        const captureEvents = ['hide', 'capture-start'];
+        const disableAndReenablePopup = () => {
+            const disabled = { [popupKey]: { oldValue: true, newValue: false } };
+            settingsListener(disabled, 'local');
+            assert.equal(popupAttached, true, 'Only the synced setting controls the popup.');
+            settingsListener(disabled, 'sync');
+            captureEvents.push('dismiss');
+            assert.equal(popupAttached, false, 'Disabling the setting immediately dismisses the existing popup.');
+            settingsListener({ [popupKey]: { oldValue: false, newValue: true } }, 'sync');
+            assert.equal(popupAttached, false, 'Re-enabling the setting does not reopen the old popup.');
+            assert.deepEqual(events, captureEvents);
+        };
         await flush();
-        assert.deepEqual(events, ['hide', 'capture-start'], 'Status must not appear while screenshot capture is pending.');
+        assert.deepEqual(events, captureEvents, 'Status must not appear while screenshot capture is pending.');
         rejectPreload(new Error('Preload unavailable'));
         await flush();
-        assert.deepEqual(events, ['hide', 'capture-start'], 'A rejected preload must not fail the selection/capture.');
+        assert.deepEqual(events, captureEvents, 'A rejected preload must not fail the selection/capture.');
+        if (disableDuring === 'capture') disableAndReenablePopup();
         completeCapture();
-        await result;
+        await flush();
+        captureEvents.push('capture-end', 'restore');
+        const expectResult = showRecognizedTextPopup && !disableDuring;
         if (captureFails) {
-            assert.deepEqual(events, ['hide', 'capture-start', 'capture-end', 'restore', 'failure']);
+            await result;
+            if (expectResult) captureEvents.push('failure');
+            assert.deepEqual(events, captureEvents);
+            assert.equal(popupAttached, expectResult);
             assert.equal(shownText, undefined);
             assert.equal(copiedText, undefined);
+            assert.equal(furiganaTypeRead, false);
             return;
         }
-        assert.deepEqual(events, backend === 'paddleonnx'
-            ? ['hide', 'capture-start', 'capture-end', 'restore', 'status', 'recognize', 'result']
-            : ['hide', 'capture-start', 'capture-end', 'restore', 'recognize', 'result']);
-        assert.equal(shownText, backend === 'paddleonnx' ? '日本語 OCR 2026' : '日本語OCR2026');
-        assert.equal(copiedText, shownText);
+        if (backend === 'paddleonnx' && showRecognizedTextPopup && disableDuring !== 'capture') captureEvents.push('status');
+        captureEvents.push('recognize');
+        assert.deepEqual(events, captureEvents);
+        if (disableDuring === 'recognition') disableAndReenablePopup();
+        completeRecognition('日本語 OCR 2026');
+        await result;
+        await flush();
+        if (expectResult) captureEvents.push('result');
+        const outputText = backend === 'paddleonnx' ? '日本語 OCR 2026' : '日本語OCR2026';
+        assert.deepEqual(events, captureEvents);
+        assert.equal(popupAttached, expectResult);
+        assert.equal(copiedText, outputText);
+        assert.equal(shownText, expectResult ? outputText : undefined);
+        assert.equal(furiganaTypeRead, expectResult);
+        assert.deepEqual(furigana, expectResult ? { resultId: 1, tokens: [{ surface: outputText }], type: 1 } : undefined);
     });
-    }
 }

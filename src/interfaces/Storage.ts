@@ -10,6 +10,7 @@ export enum StorageKey {
     OcrModel = "OcrModel",
     OcrDebugArtifacts = "OcrDebugArtifacts",
     SaveOcrCrop = "SaveOcrCrop",
+    ShowRecognizedTextPopup = "ShowRecognizedTextPopup",
     ShowSpeakButton = "ShowSpeakButton",
     PreferredVoices = "PreferredVoices",
     WindowTimeout = "WindowTimeout",
@@ -19,6 +20,7 @@ export enum StorageKey {
 export const DEFAULT_OCR_MODEL = __NAMIDA_OCR_MODEL__;
 export type OcrBackendKind = 'tesseract' | 'scribejs' | 'paddleonnx';
 export const DEFAULT_PADDLE_ONNX_GPU_ENABLED = true;
+export const DEFAULT_SHOW_RECOGNIZED_TEXT_POPUP = true;
 
 function normalizeOcrBackendKind(backend: string): OcrBackendKind {
     if (backend === 'scribejs' || backend === 'paddleonnx') {
@@ -161,11 +163,13 @@ export class Settings {
     }
 
     public static async getCaptureSettings() {
-        const values = await readSyncStorage([StorageKey.OcrBackend, StorageKey.UpscalingMode]);
+        const values = await readSyncStorage([StorageKey.OcrBackend, StorageKey.UpscalingMode, StorageKey.ShowRecognizedTextPopup]);
         const backend = normalizeOcrBackendKind((values[StorageKey.OcrBackend] as string | undefined) ?? DEFAULT_OCR_BACKEND);
         const upscale = backend === 'paddleonnx' ? UpscaleMethod.None
             : this.getUpscalingModeFromString(values[StorageKey.UpscalingMode] as string | undefined);
-        return { backend, upscale };
+        const showRecognizedTextPopup = (values[StorageKey.ShowRecognizedTextPopup] as boolean | undefined)
+            ?? DEFAULT_SHOW_RECOGNIZED_TEXT_POPUP;
+        return { backend, upscale, showRecognizedTextPopup };
     }
 
     public static async getOcrBackend() {

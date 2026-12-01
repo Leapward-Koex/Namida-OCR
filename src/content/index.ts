@@ -1,10 +1,10 @@
-import { runtime } from "webextension-polyfill";
+import { runtime, storage } from "webextension-polyfill";
 import { NamidaMessage, NamidaMessageAction } from "../interfaces/message";
 import { SelectionRect, SnipOverlay } from "./SnippingOverlay";
 import { SaveHandler } from "./SaveHandler";
 import { TesseractOcrHandler } from "../background/TesseractOcrHandler";
 import { ScreenshotHandler } from "./ScreenshotHandler";
-import { Settings } from "../interfaces/Storage";
+import { DEFAULT_SHOW_RECOGNIZED_TEXT_POPUP, Settings, StorageKey } from "../interfaces/Storage";
 import { ClipboardHandler } from "./ClipboardHandler";
 import { FloatingWindow } from "./FloatingWindowHandler";
 import { TextProcessorHandler } from "./TextProcessorHandler";
@@ -18,11 +18,18 @@ class SnippingTool {
     private overlay: SnipOverlay;
     private saveHandler: SaveHandler;
     private ocr: TesseractOcrHandler;
+    private popupDisableGeneration = 0;
 
     constructor() {
         this.saveHandler = new SaveHandler();
         this.ocr = new TesseractOcrHandler();
         this.overlay = new SnipOverlay(this.onSelectionComplete.bind(this));
+        storage.onChanged.addListener((changes, areaName) => {
+            if (areaName === 'sync' && changes[StorageKey.ShowRecognizedTextPopup]?.newValue === false) {
+                this.popupDisableGeneration += 1;
+                FloatingWindow.removeWindow();
+            }
+        });
     }
 
     public setupMessageListener() {
@@ -42,9 +49,14 @@ class SnippingTool {
 
     private async onSelectionComplete(selection: SelectionRect) {
         const screenshotHandler = new ScreenshotHandler(selection);
+        const popupDisableGeneration = this.popupDisableGeneration;
+        let showRecognizedTextPopup = DEFAULT_SHOW_RECOGNIZED_TEXT_POPUP;
+        const canShowPopup = () => showRecognizedTextPopup && popupDisableGeneration === this.popupDisableGeneration;
         try {
             console.debug(SnippingTool.logTag, "Capturing screen");
-            const { backend: ocrBackend, upscale } = await Settings.getCaptureSettings();
+            const captureSettings = await Settings.getCaptureSettings();
+            const { backend: ocrBackend, upscale } = captureSettings;
+            showRecognizedTextPopup = captureSettings.showRecognizedTextPopup;
 
             const restoreWindow = FloatingWindow.hideForCapture();
             let croppedDataURL: string;
@@ -53,7 +65,7 @@ class SnippingTool {
             } finally {
                 restoreWindow();
             }
-            if (ocrBackend === 'paddleonnx') {
+            if (canShowPopup() && ocrBackend === 'paddleonnx') {
                 FloatingWindow.showStatus("Scanning text...");
             }
             const recognizedText = await this.ocr.recognizeFromContent(croppedDataURL, ocrBackend);
@@ -62,10 +74,12 @@ class SnippingTool {
             const outputText = ocrBackend === 'paddleonnx'
                 ? recognizedText
                 : TextProcessorHandler.removeSpaces(recognizedText);
-            const resultId = FloatingWindow.showResult(outputText);
             void ClipboardHandler.copyText(outputText);
-            if (outputText) {
-                void this.addFurigana(outputText, resultId);
+            if (canShowPopup()) {
+                const resultId = FloatingWindow.showResult(outputText);
+                if (outputText) {
+                    void this.addFurigana(outputText, resultId);
+                }
             }
             if (await Settings.getSaveOcrCrop()) {
                 console.debug(SnippingTool.logTag, "Saving Image");
@@ -73,7 +87,7 @@ class SnippingTool {
             }
         } catch (error) {
             console.error(SnippingTool.logTag, 'Failed when creating selection and performing OCR', error);
-            FloatingWindow.showFailure();
+            if (canShowPopup()) FloatingWindow.showFailure();
         }
     }
 

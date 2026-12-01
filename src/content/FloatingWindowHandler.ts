@@ -287,7 +287,7 @@ export class FloatingWindow {
         }, 400);
     }
 
-    private static removeWindow() {
+    public static removeWindow() {
         this.clearFadeTimer();
 
         if (this.floatingMessageEl) {

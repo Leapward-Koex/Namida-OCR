@@ -3,6 +3,7 @@ import {
     DEFAULT_OCR_BACKEND,
     DEFAULT_OCR_MODEL,
     DEFAULT_PADDLE_ONNX_GPU_ENABLED,
+    DEFAULT_SHOW_RECOGNIZED_TEXT_POPUP,
     FuriganaTypeString,
     Settings,
     StorageKey,
@@ -25,6 +26,7 @@ document.addEventListener('DOMContentLoaded', () => {
         buildVersion.textContent = manifest.version_name || manifest.version;
         buildVersion.title = `Extension version ${manifest.version}`;
     }
+    const showRecognizedTextPopupCheckbox = document.getElementById("show-recognized-text-popup") as HTMLInputElement;
     const windowTimeoutSelect = document.getElementById("window-timeout") as HTMLSelectElement;
     const furiganaTypeSelect = document.getElementById("furigana-type") as HTMLSelectElement;
     const ocrBackendSelect = document.getElementById("ocr-backend") as HTMLSelectElement;
@@ -84,6 +86,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     loadSettings(
+        showRecognizedTextPopupCheckbox,
         windowTimeoutSelect,
         furiganaTypeSelect,
         ocrBackendSelect,
@@ -98,6 +101,10 @@ document.addEventListener('DOMContentLoaded', () => {
     });
 
     // Attach listeners to save new values
+    showRecognizedTextPopupCheckbox.addEventListener("change", () => {
+        storage.sync.set({ [StorageKey.ShowRecognizedTextPopup]: showRecognizedTextPopupCheckbox.checked });
+    });
+
     furiganaTypeSelect.addEventListener("change", () => {
         const record: Record<string, unknown> = {};
         record[StorageKey.FuriganaType] = furiganaTypeSelect.value;
@@ -232,6 +239,7 @@ document.addEventListener('DOMContentLoaded', () => {
 });
 
 async function loadSettings(
+    showRecognizedTextPopupCheckbox: HTMLInputElement,
     windowTimeoutSelect: HTMLSelectElement,
     furiganaTypeSelect: HTMLSelectElement,
     ocrBackendSelect: HTMLSelectElement,
@@ -243,6 +251,8 @@ async function loadSettings(
 ) {
     const values = await storage.sync.get(null);
 
+    showRecognizedTextPopupCheckbox.checked =
+        (values[StorageKey.ShowRecognizedTextPopup] as boolean | undefined) ?? DEFAULT_SHOW_RECOGNIZED_TEXT_POPUP;
     furiganaTypeSelect.value =
         (values[StorageKey.FuriganaType] as string | undefined) || FuriganaTypeString.Hiragana;
     updateFuriganaExample(furiganaTypeSelect.value as FuriganaTypeString)
