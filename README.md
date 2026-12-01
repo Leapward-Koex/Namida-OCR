@@ -120,6 +120,8 @@ In GitHub Actions, open **Publish to browser stores**, select **Run workflow** o
 
 Select **configuration_only** to check that the selected target's variables and secrets are available to CI and that the Chrome identifiers and Edge product ID have the expected formats. Leave the build tag blank for this check. It takes precedence over **verify_only** and ends before any store authentication.
 
+Select **authentication_only** with a tested build tag to check the selected stores' credentials using read-only requests. Leave **configuration_only** and **verify_only** unchecked to exercise authentication. The check confirms whether Chrome and Firefox allow authenticated reads for Namida's listings. Edge requires a previous API operation for a successful status lookup, so this check can distinguish an authentication failure from a missing operation. It cannot confirm Edge product access or certification. [Microsoft Edge API reference](https://learn.microsoft.com/en-us/microsoft-edge/extensions/update/api/addons-api-reference#error-codes)
+
 The workflow verifies the successful build run, the release checksums, and the exact ZIP that passed each browser regression. Older prereleases are eligible while their original test artifacts are available. If the artifacts have expired, select a newer build that carries the browser evidence in its release assets. Firefox also receives a source archive from the tested commit and build instructions.
 
 #### One-time credential setup

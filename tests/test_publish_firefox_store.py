@@ -77,6 +77,29 @@ class FirefoxPublishingTest(unittest.TestCase):
             publisher.publish(self.amo, self.archive, self.source, self.version, 'Update notes.')
         self.assertEqual([call.args[0] for call in self.amo.request.call_args_list], ['GET', 'POST'])
 
+    def test_auth_check_reads_protected_author_details_without_logging_them(self):
+        response = Mock(returncode=0, stdout=b'[{"email":"author@example.test"}]\n200')
+        with (
+            patch('sys.argv', ['publish-firefox-store.py', '--check-auth']),
+            patch.dict('os.environ', {'AMO_JWT_ISSUER': 'fixture-issuer', 'AMO_JWT_SECRET': 'fixture-secret'}),
+            patch.object(publisher.subprocess, 'run', return_value=response) as transport,
+            patch('builtins.print') as output,
+        ):
+            publisher.main()
+        transport.assert_called_once()
+        command = transport.call_args.args[0]
+        self.assertEqual(command[command.index('--request') + 1], 'GET')
+        self.assertEqual(command[-1], publisher.AMO_API + publisher.ADDON + '/authors/')
+        self.assertTrue(transport.call_args.kwargs['input'].startswith(b'Authorization: JWT '))
+        self.assertIn('authenticated', output.call_args.args[0])
+        self.assertNotIn('author@example.test', output.call_args.args[0])
+
+    def test_auth_check_reports_http_status_without_response_details(self):
+        response = Mock(returncode=0, stdout=b'{"detail":"fixture contact information"}\n403')
+        with patch.object(publisher.subprocess, 'run', return_value=response):
+            with self.assertRaisesRegex(RuntimeError, 'returned HTTP 403$'):
+                publisher.check_auth(publisher.Amo('fixture-issuer', 'fixture-secret'))
+
 
 if __name__ == '__main__':
     unittest.main()

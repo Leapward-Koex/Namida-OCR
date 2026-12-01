@@ -1,4 +1,4 @@
-"""Promote a verified Namida Firefox ZIP to its existing AMO listing."""
+"""Check access to AMO or promote a verified Firefox ZIP to Namida's listing."""
 
 import argparse
 import base64
@@ -18,7 +18,8 @@ import zipfile
 
 AMO_API = 'https://addons.mozilla.org/api/v5/addons'
 ADDON_ID = 'namidaOCR@leadwardkoex.com'
-VERSIONS = f'/addon/{quote(ADDON_ID, safe="")}/versions/'
+ADDON = f'/addon/{quote(ADDON_ID, safe="")}'
+VERSIONS = f'{ADDON}/versions/'
 UPLOADS = '/upload/'
 MAX_ARCHIVE_SIZE = 200_000_000
 MAX_NOTES_LENGTH = 3_000
@@ -47,7 +48,7 @@ class Amo:
         self.issuer = issuer
         self.secret = secret
 
-    def request(self, method, path, *options, allow_missing=False):
+    def request(self, method, path, *options, allow_missing=False, response_type=dict, include_error_details=True):
         token = create_token(self.issuer, self.secret)
         # Read the authorization header through stdin so the JWT stays out of argv.
         command = [
@@ -64,12 +65,14 @@ class Amo:
         if status == 404 and allow_missing:
             return None
         if not 200 <= status < 300:
+            if not include_error_details:
+                raise RuntimeError(f'AMO {method} {path} returned HTTP {status}')
             detail = raw_body.decode('utf-8', errors='replace')
             for credential in (token, self.issuer, self.secret):
                 detail = detail.replace(credential, '[redacted]')
             raise RuntimeError(f'AMO {method} {path} returned HTTP {status}: {" ".join(detail.split())[:1000]}')
         response = json.loads(raw_body)
-        if not isinstance(response, dict):
+        if not isinstance(response, response_type):
             raise RuntimeError(f'AMO {method} {path} returned an unexpected response')
         return response
 
@@ -95,6 +98,15 @@ def append_summary(message):
     if summary_path := os.environ.get('GITHUB_STEP_SUMMARY'):
         with open(summary_path, 'a', encoding='utf-8') as summary_file:
             summary_file.write(f'- {message}\n')
+
+
+def check_auth(amo):
+    authors = amo.request('GET', f'{ADDON}/authors/', response_type=list, include_error_details=False)
+    if not authors:
+        raise RuntimeError("AMO did not confirm access to Namida's author details")
+    message = 'Firefox authenticated and read the protected Namida OCR listing details.'
+    print(message, flush=True)
+    append_summary(message)
 
 
 def report_version(entry, version, action):
@@ -146,17 +158,28 @@ def publish(amo, archive, source, version, release_notes):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--archive', required=True, type=Path)
-    parser.add_argument('--source', required=True, type=Path)
-    parser.add_argument('--version', required=True)
-    parser.add_argument('--notes', required=True, type=Path)
+    parser.add_argument('--check-auth', action='store_true', help='Check access using a read-only request.')
+    parser.add_argument('--archive', type=Path)
+    parser.add_argument('--source', type=Path)
+    parser.add_argument('--version')
+    parser.add_argument('--notes', type=Path)
     args = parser.parse_args()
+    publish_args = (args.archive, args.source, args.version, args.notes)
+    if args.check_auth:
+        if any(publish_args):
+            parser.error('--check-auth cannot be combined with publishing arguments.')
+    elif not all(publish_args):
+        parser.error('--archive, --source, --version and --notes are required for publishing.')
 
     try:
         issuer = os.environ.get('AMO_JWT_ISSUER')
         secret = os.environ.get('AMO_JWT_SECRET')
         if not issuer or not secret:
             raise ValueError('Set both AMO_JWT_ISSUER and AMO_JWT_SECRET')
+        amo = Amo(issuer, secret)
+        if args.check_auth:
+            check_auth(amo)
+            return
         if not re.fullmatch(VERSION_PATTERN, args.version):
             raise ValueError('Expected a dotted numeric Firefox version')
         for archive in (args.archive, args.source):
@@ -171,10 +194,11 @@ def main():
         if len(notes) > MAX_NOTES_LENGTH:
             suffix = '\n\nSee GitHub for the full release notes.'
             notes = notes[:MAX_NOTES_LENGTH - len(suffix)].rstrip() + suffix
-        publish(Amo(issuer, secret), args.archive, args.source, args.version, notes)
+        publish(amo, args.archive, args.source, args.version, notes)
     except (KeyError, OSError, RuntimeError, ValueError, zipfile.BadZipFile) as error:
-        append_summary('Firefox publishing step failed. See the step log for details.')
-        sys.exit(f'Firefox store publishing failed: {error}')
+        action = 'authentication check' if args.check_auth else 'publishing'
+        append_summary(f'Firefox {action} failed. See the step log for details.')
+        sys.exit(f'Firefox store {action} failed: {error}')
 
 
 if __name__ == '__main__':

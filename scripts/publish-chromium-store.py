@@ -9,7 +9,7 @@ import re
 import sys
 import time
 from urllib.parse import quote, urlsplit
-from uuid import UUID
+from uuid import UUID, uuid4
 
 
 CHROME_HOST = "chromewebstore.googleapis.com"
@@ -21,6 +21,12 @@ POLL_TIMEOUT = 300
 
 class PublishError(Exception):
     pass
+
+
+class HTTPStatusError(PublishError):
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
 
 
 def credential(name):
@@ -73,7 +79,7 @@ def request(host, method, path, headers, *, operation, body=None, archive=None, 
         error = result.get("error")
         code = error.get("status") if isinstance(error, dict) else result.get("errorCode")
         guidance = " Check the store dashboard before retrying." if method == "POST" else ""
-        raise PublishError(f"{operation} returned HTTP {status} ({safe_code(code)}).{guidance}")
+        raise HTTPStatusError(status, f"{operation} returned HTTP {status} ({safe_code(code)}).{guidance}")
     return result, location
 
 
@@ -107,19 +113,29 @@ def chrome_revision(revision, version):
     return state, requested in versions
 
 
-def publish_chrome(archive, version):
+def chrome_target():
     publisher = quote(credential("CHROME_PUBLISHER_ID"), safe="")
     headers = {"Authorization": f"Bearer {credential('CHROME_ACCESS_TOKEN')}"}
     item_path = f"/v2/publishers/{publisher}/items/{CHROME_ITEM_ID}"
+    return item_path, headers
 
-    def fetch_status():
-        status, _ = request(CHROME_HOST, "GET", f"{item_path}:fetchStatus", headers,
-                            operation="Chrome status lookup")
-        if status.get("itemId") != CHROME_ITEM_ID:
-            raise PublishError("Chrome status lookup did not identify Namida's listing.")
-        return status
 
-    status = fetch_status()
+def fetch_chrome_status(item_path, headers):
+    status, _ = request(CHROME_HOST, "GET", f"{item_path}:fetchStatus", headers,
+                        operation="Chrome status lookup")
+    if status.get("itemId") != CHROME_ITEM_ID:
+        raise PublishError("Chrome status lookup did not identify Namida's listing.")
+    return status
+
+
+def check_chrome_auth():
+    fetch_chrome_status(*chrome_target())
+    return "Chrome authenticated and read the Namida OCR listing."
+
+
+def publish_chrome(archive, version):
+    item_path, headers = chrome_target()
+    status = fetch_chrome_status(item_path, headers)
     if status.get("takenDown"):
         raise PublishError("The Chrome listing is taken down. Check the Developer Dashboard.")
     published, same_published = chrome_revision(status.get("publishedItemRevisionStatus", {}), version)
@@ -140,7 +156,7 @@ def publish_chrome(archive, version):
         raise PublishError("Chrome upload response did not identify Namida's listing.")
     state = upload.get("uploadState")
     if state == "IN_PROGRESS":
-        state = wait_for_status(lambda: fetch_status().get("lastAsyncUploadState"),
+        state = wait_for_status(lambda: fetch_chrome_status(item_path, headers).get("lastAsyncUploadState"),
                                 "IN_PROGRESS", "Chrome package validation")
     elif state == "SUCCEEDED" and upload.get("crxVersion") != version:
         raise PublishError("Chrome reported an unexpected version after uploading. Check the Developer Dashboard.")
@@ -179,7 +195,7 @@ def edge_operation(path, headers, operation, *, archive=None, notes=None):
         raise PublishError(f"{operation} returned an unexpected result. Check Partner Center.")
 
 
-def publish_edge(archive, version, notes):
+def edge_target():
     try:
         product = UUID(credential("EDGE_PRODUCT_ID"))
     except ValueError as exc:
@@ -188,7 +204,33 @@ def publish_edge(archive, version, notes):
         "Authorization": f"ApiKey {credential('EDGE_API_KEY')}",
         "X-ClientID": credential("EDGE_CLIENT_ID"),
     }
-    submissions = f"/v1/products/{product}/submissions"
+    return f"/v1/products/{product}/submissions", headers
+
+
+def edge_auth_status(path, headers):
+    try:
+        request(EDGE_HOST, "GET", path, headers, operation="Edge authentication check")
+    except HTTPStatusError as error:
+        return error.status
+    return 200
+
+
+def check_edge_auth():
+    submissions, headers = edge_target()
+    # A fresh operation ID allows a read-only comparison without querying an actual submission.
+    operation = f"{submissions}/draft/package/operations/{uuid4()}"
+    anonymous_status = edge_auth_status(operation, {})
+    authenticated_status = edge_auth_status(operation, headers)
+    if anonymous_status == 401 and authenticated_status == 404:
+        return "Edge accepted the credentials at the authentication layer. Product access remains unverified."
+    if authenticated_status in {401, 403}:
+        raise PublishError(f"Edge denied the authenticated request (HTTP {authenticated_status}).")
+    raise PublishError(f"Edge authentication check was inconclusive (HTTP {anonymous_status} without credentials, "
+                       f"HTTP {authenticated_status} with credentials).")
+
+
+def publish_edge(archive, version, notes):
+    submissions, headers = edge_target()
     edge_operation(f"{submissions}/draft/package", headers, "Edge package upload", archive=archive)
     edge_operation(submissions, {**headers, "Content-Type": "text/plain; charset=utf-8"},
                    "Edge submission", notes=notes)
@@ -198,20 +240,32 @@ def publish_edge(archive, version, notes):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("store", choices=("chrome", "edge"))
-    parser.add_argument("--archive", required=True, type=Path)
-    parser.add_argument("--version", required=True)
-    parser.add_argument("--notes", required=True, type=Path)
+    parser.add_argument("--check-auth", action="store_true", help="Check access using a read-only request.")
+    parser.add_argument("--archive", type=Path)
+    parser.add_argument("--version")
+    parser.add_argument("--notes", type=Path)
     args = parser.parse_args()
+    publish_args = (args.archive, args.version, args.notes)
+    if args.check_auth:
+        if any(publish_args):
+            parser.error("--check-auth cannot be combined with publishing arguments.")
+    elif not all(publish_args):
+        parser.error("--archive, --version and --notes are required for publishing.")
+
     try:
-        version_parts(args.version)
-        if not args.archive.is_file() or not args.notes.is_file():
-            raise PublishError("The verified ZIP and release notes are required.")
-        if args.store == "chrome":
-            outcome = publish_chrome(args.archive, args.version)
+        if args.check_auth:
+            outcome = check_chrome_auth() if args.store == "chrome" else check_edge_auth()
         else:
-            outcome = publish_edge(args.archive, args.version, args.notes.read_bytes())
+            version_parts(args.version)
+            if not args.archive.is_file() or not args.notes.is_file():
+                raise PublishError("The verified ZIP and release notes are required.")
+            if args.store == "chrome":
+                outcome = publish_chrome(args.archive, args.version)
+            else:
+                outcome = publish_edge(args.archive, args.version, args.notes.read_bytes())
     except PublishError as error:
-        report(f"{args.store.capitalize()} could not confirm promotion. {error}")
+        action = "authentication" if args.check_auth else "promotion"
+        report(f"{args.store.capitalize()} could not confirm {action}. {error}")
         return 1
     report(outcome)
     return 0

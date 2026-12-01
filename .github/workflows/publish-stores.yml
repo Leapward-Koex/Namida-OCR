@@ -20,6 +20,10 @@ on:
         description: Check variables and secrets without a build tag or store calls
         type: boolean
         default: false
+      authentication_only:
+        description: Verify a tested build and check store access with read-only requests
+        type: boolean
+        default: false
 
 permissions:
   actions: read
@@ -61,7 +65,9 @@ jobs:
           echo "STAGING=$staging" >> "$GITHUB_ENV"
           python scripts/prepare-store-release.py "$RELEASE_TAG" "$staging"
       - name: Package Firefox source for Mozilla review
-        if: steps.verify.outcome == 'success' && (inputs.target == 'all' || inputs.target == 'firefox')
+        if: >-
+          steps.verify.outcome == 'success' && (!inputs.authentication_only || inputs.verify_only) &&
+          (inputs.target == 'all' || inputs.target == 'firefox')
         env:
           SOURCE_COMMIT: ${{ steps.verify.outputs.commit }}
           VERSION: ${{ steps.verify.outputs.version }}
@@ -133,8 +139,34 @@ jobs:
           access_token_scopes: https://www.googleapis.com/auth/chromewebstore
           create_credentials_file: false
           export_environment_variables: false
+      - name: Check Chrome Web Store access
+        if: inputs.authentication_only && steps.chrome-auth.outcome == 'success'
+        env:
+          CHROME_PUBLISHER_ID: ${{ vars.CHROME_PUBLISHER_ID }}
+          CHROME_ACCESS_TOKEN: ${{ steps.chrome-auth.outputs.access_token }}
+        run: python scripts/publish-chromium-store.py chrome --check-auth
+      - name: Check Microsoft Edge Add-ons authentication
+        if: >-
+          !cancelled() && inputs.authentication_only && !inputs.configuration_only && !inputs.verify_only &&
+          steps.verify.outcome == 'success' && steps.configuration.outcome == 'success' &&
+          (inputs.target == 'all' || inputs.target == 'edge')
+        env:
+          EDGE_PRODUCT_ID: ${{ vars.EDGE_PRODUCT_ID }}
+          EDGE_CLIENT_ID: ${{ vars.EDGE_CLIENT_ID }}
+          EDGE_API_KEY: ${{ secrets.EDGE_API_KEY }}
+        run: python scripts/publish-chromium-store.py edge --check-auth
+      - name: Check Firefox Add-ons access
+        if: >-
+          !cancelled() && inputs.authentication_only && !inputs.configuration_only && !inputs.verify_only &&
+          steps.verify.outcome == 'success' && steps.configuration.outcome == 'success' &&
+          (inputs.target == 'all' || inputs.target == 'firefox')
+        env:
+          AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
+          AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+        run: python scripts/publish-firefox-store.py --check-auth
       - name: Submit to Chrome Web Store
-        if: steps.chrome-auth.outcome == 'success'
+        if: >-
+          !inputs.authentication_only && steps.chrome-auth.outcome == 'success'
         env:
           VERSION: ${{ steps.verify.outputs.version }}
           CHROME_PUBLISHER_ID: ${{ vars.CHROME_PUBLISHER_ID }}
@@ -144,7 +176,7 @@ jobs:
             --archive "$STAGING/archives/namida-ocr-chromium-$VERSION.zip" --notes "$STAGING/notes.txt"
       - name: Submit to Microsoft Edge Add-ons
         if: >-
-          !cancelled() && !inputs.configuration_only && !inputs.verify_only &&
+          !cancelled() && !inputs.authentication_only && !inputs.configuration_only && !inputs.verify_only &&
           steps.verify.outcome == 'success' && steps.configuration.outcome == 'success' &&
           (inputs.target == 'all' || inputs.target == 'edge')
         env:
@@ -157,7 +189,7 @@ jobs:
             --archive "$STAGING/archives/namida-ocr-chromium-$VERSION.zip" --notes "$STAGING/notes.txt"
       - name: Submit to Firefox Add-ons
         if: >-
-          !cancelled() && !inputs.configuration_only && !inputs.verify_only &&
+          !cancelled() && !inputs.authentication_only && !inputs.configuration_only && !inputs.verify_only &&
           steps.verify.outcome == 'success' && steps.configuration.outcome == 'success' &&
           (inputs.target == 'all' || inputs.target == 'firefox')
         env:
