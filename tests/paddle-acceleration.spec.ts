@@ -22,7 +22,7 @@ test.describe('Paddle acceleration and recovery', () => {
         const fixtures = { context, page, serviceWorker, extensionId };
         await withProbe(fixtures, testInfo, 'healthy', async (probe) => {
             await probe.setGpu(false);
-            await expect(fixtures.page.locator('#paddle-gpu-status')).toContainText('next scan');
+            await expect(fixtures.page.locator('#paddle-gpu-status')).toHaveText('');
             expect(await probe.status()).toBeNull();
             expect(await fixtures.serviceWorker.evaluate(() => chrome.offscreen.hasDocument())).toBe(false);
             await probe.scan();
@@ -32,7 +32,7 @@ test.describe('Paddle acceleration and recovery', () => {
             expect(status?.fallbackReason).toBeUndefined();
             expect((await probe.observations()).workers.every((worker: any) => worker.state?.adapterRequests === 0)).toBe(true);
             await fixtures.page.reload();
-            await expect(fixtures.page.locator('#paddle-gpu-status')).toContainText('Using CPU (WASM)');
+            await expect(fixtures.page.locator('#paddle-gpu-status')).toHaveText('Using CPU.');
             await expect(fixtures.page.locator('#retry-paddle-gpu')).toBeHidden();
         });
     });
@@ -43,15 +43,17 @@ test.describe('Paddle acceleration and recovery', () => {
             await probe.scan();
             const before = await requireHardware(probe);
             await fixtures.page.reload();
-            await expect(fixtures.page.locator('#paddle-gpu-status')).toContainText('GPU (WebGPU) is working');
-            await fixtures.page.locator('#paddle-gpu-details summary').click();
-            const detail = fixtures.page.locator('#paddle-gpu-detail-text');
-            await expect(detail).toBeVisible();
-            await expect(detail).toContainText('WebGPU sessions may still use the CPU for some operations.');
+            await expect(fixtures.page.locator('#paddle-gpu-status')).toHaveText('Using GPU.');
+            const details = fixtures.page.locator('#paddle-gpu-details');
             const adapterFields = before.adapter && [before.adapter.description, before.adapter.vendor, before.adapter.architecture, before.adapter.device].filter(Boolean);
             if (adapterFields?.length) {
-                await expect(detail).toContainText('Browser adapter:');
+                await details.locator('summary').click();
+                const detail = fixtures.page.locator('#paddle-gpu-detail-text');
+                await expect(detail).toBeVisible();
+                await expect(detail).toContainText('Graphics device:');
                 for (const field of adapterFields) await expect(detail).toContainText(field!);
+            } else {
+                await expect(details).toBeHidden();
             }
             await capturePopupDetails(fixtures.page, testInfo, 'popup-healthy-gpu.png');
             const priorAdapterRequests = total(await probe.observations(), 'adapterRequests');
@@ -81,7 +83,7 @@ test.describe('Paddle acceleration and recovery', () => {
                 expect((await probe.observations()).workers).toHaveLength(count);
                 expect((await probe.status())?.generation).toBe(first?.generation);
                 await fixtures.page.reload();
-                await expect(fixtures.page.locator('#paddle-gpu-status')).toContainText('Using CPU (WASM)');
+                await expect(fixtures.page.locator('#paddle-gpu-status')).toHaveText('GPU unavailable. Using CPU.');
                 await expect(fixtures.page.locator('#retry-paddle-gpu')).toBeVisible();
                 if (fault === 'adapter-unavailable') {
                     await fixtures.page.locator('#paddle-gpu-details summary').click();

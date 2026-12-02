@@ -6,22 +6,22 @@ test('Paddle locks upscaling and preserves the Tesseract preference across popup
     test.skip(process.env.NAMIDA_TEST_OCR_BACKEND === 'scribejs', 'Scribe-only builds do not expose Paddle.');
     await serviceWorker.evaluate(() => chrome.storage.sync.set({ OcrBackend: 'tesseract' }));
     await page.goto(`chrome-extension://${extensionId}/ui/popup.html`);
-    const backend = page.getByLabel('OCR Backend');
+    const backend = page.getByLabel('OCR engine');
     const mode = page.locator('#upscaling-mode');
-    const policy = page.getByText('PaddleOCR scans at the original size.', { exact: false });
+    const paddleSettings = page.locator('#paddle-settings');
     await expect(mode).toBeEnabled();
     await expect(mode).toHaveValue('canvas');
-    await expect(policy).toBeHidden();
+    await expect(paddleSettings).toBeHidden();
     await mode.selectOption('tensorflow');
     await backend.selectOption('paddleonnx');
     await expect(mode).toBeHidden();
     await expect(mode).toBeDisabled();
-    await expect(policy).toBeVisible();
+    await expect(paddleSettings).toBeVisible();
     await expect.poll(() => serviceWorker.evaluate(() => chrome.storage.sync.get(['OcrBackend', 'UpscalingMode']))).toEqual({
         OcrBackend: 'paddleonnx', UpscalingMode: 'tensorflow',
     });
     await page.reload();
-    await expect(policy).toBeVisible();
+    await expect(paddleSettings).toBeVisible();
     await expect(mode).toBeHidden();
     await expect(mode).toBeDisabled();
     await backend.selectOption('tesseract');

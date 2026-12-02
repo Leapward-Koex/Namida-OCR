@@ -121,6 +121,10 @@ input[type="checkbox"] {
     margin-top: 0.5em;
 }
 
+#paddle-gpu-status:empty {
+    margin: 0;
+}
+
 #paddle-gpu-details {
     overflow-wrap: anywhere;
 }
@@ -137,10 +141,6 @@ input[type="checkbox"] {
 button:disabled {
     cursor: wait;
     opacity: 0.65;
-}
-
-ol {
-    margin-left: 1em;
 }
 
 .tooltip {

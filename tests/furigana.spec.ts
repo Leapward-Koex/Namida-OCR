@@ -86,7 +86,7 @@ test('copies OCR with the popup on or off and applies readings only to the activ
 
     const popup = await context.newPage();
     await popup.goto(`chrome-extension://${extensionId}/ui/popup.html`);
-    const showPopup = popup.getByRole('checkbox', { name: 'Show recognized text popup' });
+    const showPopup = popup.getByRole('checkbox', { name: 'Show scan results on the page' });
     await expect(showPopup).toBeChecked();
     await showPopup.uncheck();
     const floatingWindow = page.getByTestId('namida-floating-window');

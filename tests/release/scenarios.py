@@ -191,8 +191,9 @@ def run_scenarios(driver, extension_origin, fixture_origin, browser, check):
         wait(driver, lambda d: element(d, "#shortcut-key").text.lower() == "alt+q",
              "The extension did not register its default shortcut")
         assert element(driver, "#build-version").text, "The popup build identity was empty"
-        wait(driver, lambda d: "voice is available" in element(d, "#speech-status").text.lower(),
-             "The popup did not report Japanese voice availability")
+        wait(driver, lambda d: element(d, "#voice-selection").is_displayed() and
+             Select(element(d, "#voice-selection")).options,
+             "The popup did not offer a Japanese voice")
         if browser == "firefox":
             assert not element(driver, "#change-shortcut").is_displayed()
             assert "about:addons" in element(driver, "body").text
@@ -219,9 +220,8 @@ def run_scenarios(driver, extension_origin, fixture_origin, browser, check):
         # Firefox can still be warming its GPU while serving real snips on WASM.
         def provider_status(d):
             value = element(d, "#paddle-gpu-status").text
-            active = ("GPU (WebGPU) is working.", "Using CPU (WASM)", "GPU unavailable. Using CPU (WASM)",
-                      "WebGPU is initialized;")
-            return value if value.startswith(active) else None
+            active = ("Using GPU.", "Using CPU.", "GPU unavailable. Using CPU.", "GPU ready.")
+            return value if value in active else None
 
         step["acceleration"] = wait(driver, provider_status, "Missing provider after the first PaddleOCR snip")
 
@@ -285,7 +285,7 @@ def run_scenarios(driver, extension_origin, fixture_origin, browser, check):
 
     with check("Confirm active WASM provider and restore Tesseract preferences"):
         show_popup()
-        wait(driver, lambda d: element(d, "#paddle-gpu-status").text == "Using CPU (WASM).",
+        wait(driver, lambda d: element(d, "#paddle-gpu-status").text == "Using CPU.",
              "PaddleOCR did not report a working WASM session")
         choose(driver, "#ocr-backend", "tesseract")
         assert element(driver, "#upscaling-mode").is_enabled()

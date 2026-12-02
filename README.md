@@ -58,34 +58,31 @@
 
 ## Settings
 
-- **Show recognized text popup** is enabled by default. Turn it off to copy recognized text to the clipboard without showing the floating window.
+- **Show scan results on the page** is enabled by default. Turn it off to copy recognized text to the clipboard without showing the floating window.
 
-- **Furigana display**  
+- **Furigana**
   - **None** – Display no additional kana above kanji
   - **Hiragana** – Displays hiragana above kanji
   - **Katakana** – Displays katakana above kanji
 
-- **Upscaling Mode**  
-  Tesseract offers None, Canvas (4×), and AI (ESRGAN 2×). Selecting PaddleOCR locks upscaling to automatic. Switching back to Tesseract restores your saved choice.
+- **Enlarge image before scanning** offers Off, Standard (4×), and AI (2×) in Tesseract. PaddleOCR handles upscaling automatically. Switching back to Tesseract restores your saved choice.
 
-- **OCR Backend**
+- **OCR engine**
   - **Tesseract** – Faster, but usually less accurate.
   - **PaddleOCR** – Slower, but usually more accurate.
   - New installs and upgrades with no saved engine choice use PaddleOCR. A saved engine choice carries over on upgrade.
   - Starting a snip with PaddleOCR selected preloads its local runtime and both models while you select a region. The scan reuses those sessions; a quick selection may still need to wait for loading to finish. Preloading does not block selection, and a failed preload leaves normal scan initialization available.
   - Tesseract also exposes a **Text direction** setting in the popup, which switches between `jpn` and `jpn_vert`.
   - Tesseract page segmentation is now chosen automatically from that text direction: vertical uses single-block vertical and horizontal uses single-block.
-  - **Enable GPU support** is only shown for PaddleOCR. It requests a hardware WebGPU adapter and falls back to local CPU (WASM) when unavailable or after a provider failure. The popup shows the current provider and fallback reason; **Retry GPU** creates a fresh runtime after a failure. The browser chooses which GPU to expose. Some ONNX operations can still execute on the CPU within a WebGPU session.
+  - **Use GPU acceleration** can speed up PaddleOCR. PaddleOCR uses the CPU if the GPU is unavailable. If that happens, the popup offers **Retry GPU** and shows the reason under **GPU details**.
 
 - **Supported Languages**  
   - Japanese horizontal and vertical text (`jpn` / `jpn_vert` for Tesseract).
   - PaddleOCR's shared recognition dictionary also preserves mixed Latin text, digits, punctuation, and spaces.
 
-- **Enable TTS**  
-  - Option to enable or disable the "Speak" button for recognized text.  
+- **Show Speak button** adds a read-aloud control to scan results when a Japanese voice is available.
 
-- **Preferred TTS Voice**  
-  - Choose which TTS voice to use when speaking recognized text. The available options depend on your browser and system configuration:
+- **Japanese voice** selects the voice for reading results aloud. Available voices depend on your browser and system settings.
     - **Chrome**: Includes high-quality remote Japanese voices.  
     - **Firefox & Edge**: Requires a Japanese language pack with TTS support installed.  
     - **Edge (Windows)**: Can use advanced **"natural"** voices from the Windows language pack.

@@ -42,8 +42,9 @@ document.addEventListener('DOMContentLoaded', () => {
     const voiceSelect = document.getElementById("voice-selection") as HTMLSelectElement;
     const saveOcrCropCheckbox = document.getElementById("save-ocr-crop") as HTMLInputElement;
     const showSpeakButtonCheckbox = document.getElementById("show-speak-button") as HTMLInputElement;
-    const speechStatus = document.getElementById("speech-status") as HTMLSpanElement;
-    const speakeDemoButton = document.getElementById("voice-demo-button") as HTMLButtonElement;
+    const speechStatus = document.getElementById("speech-status") as HTMLParagraphElement;
+    const voiceControls = document.getElementById("voice-controls") as HTMLDivElement;
+    const voiceDemoButton = document.getElementById("voice-demo-button") as HTMLButtonElement;
     const changeShortcut = document.getElementById("change-shortcut") as HTMLButtonElement;
     let statusRevision = 0;
 
@@ -64,12 +65,10 @@ document.addEventListener('DOMContentLoaded', () => {
             if (revision !== statusRevision) return;
             const description = describePaddleAcceleration(status ?? null, paddleGpuCheckbox.checked);
             paddleGpuStatus.textContent = description.text;
-            paddleGpuStatus.title = description.detail;
             const adapter = status?.adapter;
             const adapterName = adapter && [adapter.description, adapter.vendor, adapter.architecture, adapter.device].filter(Boolean).join(' / ');
             const detail = [
-                adapterName ? `Browser adapter: ${adapterName}.` : '',
-                status?.provider === 'webgpu' ? 'WebGPU sessions may still use the CPU for some operations.' : '',
+                adapterName ? `Graphics device: ${adapterName}.` : '',
                 description.detail,
             ].filter(Boolean).join(' ');
             paddleGpuDetailText.textContent = detail;
@@ -126,7 +125,7 @@ document.addEventListener('DOMContentLoaded', () => {
             await storage.sync.set(record);
             await refreshPaddleStatus();
         } catch {
-            paddleGpuStatus.textContent = 'Could not save the OCR backend preference.';
+            paddleGpuStatus.textContent = 'Could not save your OCR engine choice.';
         }
     });
 
@@ -165,19 +164,19 @@ document.addEventListener('DOMContentLoaded', () => {
             await storage.sync.set(record);
             await refreshPaddleStatus();
         } catch {
-            paddleGpuStatus.textContent = 'Could not save the GPU preference.';
+            paddleGpuStatus.textContent = 'Could not save the GPU setting.';
         }
     });
 
     retryPaddleGpu.addEventListener('click', async () => {
         retryPaddleGpu.disabled = true;
         ++statusRevision;
-        paddleGpuStatus.textContent = 'Preparing a GPU retry…';
+        paddleGpuStatus.textContent = 'Retrying GPU…';
         try {
             await runtime.sendMessage({ action: NamidaMessageAction.RetryOcrGpu });
             await refreshPaddleStatus();
         } catch {
-            paddleGpuStatus.textContent = 'Could not prepare a GPU retry. Try again after the current scan.';
+            paddleGpuStatus.textContent = 'Could not retry GPU. Try again after the current scan.';
         } finally {
             retryPaddleGpu.disabled = false;
         }
@@ -189,7 +188,7 @@ document.addEventListener('DOMContentLoaded', () => {
         storage.sync.set(record);
     });
 
-    speakeDemoButton.addEventListener("click", async () => {
+    voiceDemoButton.addEventListener("click", async () => {
         const speechHandler = new SpeechSynthesisHandler();
         speechHandler.speak("こんにちは、NAMIDA OCRです。");
     });
@@ -207,35 +206,32 @@ document.addEventListener('DOMContentLoaded', () => {
     if (browserType == BrowserType.Firefox) {
         changeShortcut.hidden = true;
         const firefoxExplanation = document.createElement('p');
-        firefoxExplanation.innerText = "To change the shortcut key combination, go to url 'about:addons' → click 'Extensions' → click the cog icon → click 'Manage Extension Shortcuts'.";
-        changeShortcut.parentElement?.insertBefore(firefoxExplanation, changeShortcut.nextElementSibling);
+        firefoxExplanation.className = 'setting-description';
+        firefoxExplanation.textContent = 'Change the shortcut in about:addons under Extensions → gear icon → Manage Extension Shortcuts.';
+        changeShortcut.after(firefoxExplanation);
     }
 
     commands.getAll().then((installedCommands) => {
         const snipCommand = installedCommands.find((installedCommand) => installedCommand.name == "toggle-feature");
-        if (snipCommand && snipCommand.shortcut) {
-            document.querySelector<HTMLSpanElement>('#shortcut-key')!.innerText = snipCommand.shortcut
+        if (snipCommand?.shortcut) {
+            document.getElementById('shortcut-key')!.textContent = snipCommand.shortcut;
         }
         else {
-            document.querySelector<HTMLSpanElement>('#shortcut-key')!.innerText = "<no shortcut setup>"
+            document.getElementById('scan-instructions')!.textContent = 'Set a shortcut to start scanning.';
         }
     });
 
-    // Check for Japanese speech synthesis voice
-    // The voices may not be loaded immediately, so also listen for updates.
-    speechSynthesis.addEventListener("voiceschanged", () => {
-        checkJapaneseVoice(speechStatus);
-        // Also repopulate it when the voices change
-        Settings.getPreferredVoiceId().then(async (preferredVoiceUri) => {
-            const voices = await TTSWrapper.getVoices();
-            populateVoiceSelection(voiceSelect, preferredVoiceUri, voices);
-        });
-    });
-    checkJapaneseVoice(speechStatus);
-    Settings.getPreferredVoiceId().then(async (preferredVoiceUri) => {
+    document.getElementById('learn-install-pack')!.hidden = !isWindows();
+    async function refreshVoiceSelection() {
+        const preferredVoiceUri = await Settings.getPreferredVoiceId();
         const voices = await TTSWrapper.getVoices();
         populateVoiceSelection(voiceSelect, preferredVoiceUri, voices);
-    });
+        const hasJapaneseVoice = voiceSelect.options.length > 0;
+        voiceControls.hidden = !hasJapaneseVoice;
+        speechStatus.hidden = hasJapaneseVoice;
+    }
+    speechSynthesis.addEventListener("voiceschanged", refreshVoiceSelection);
+    void refreshVoiceSelection();
 });
 
 async function loadSettings(
@@ -287,32 +283,6 @@ function getTesseractTextDirectionFromModel(model: string | undefined): Tesserac
         : TesseractTextDirectionString.Vertical;
 }
 
-/**
- * Check if there's at least one Japanese (ja) voice available in speech synthesis
- * and update the UI with the appropriate message.
- */
-async function checkJapaneseVoice(speechStatus: HTMLElement) {
-    const handler = new SpeechSynthesisHandler();
-    const japaneseVoice = await handler.voiceForLanguage();
-
-    if (japaneseVoice) {
-        speechStatus.textContent = "A Japanese speech synthesis voice is available!";
-    } else {
-        speechStatus.innerHTML =
-            "No Japanese voice is available. Please install a Japanese language pack to your system" +
-            "and restart your browser.";
-
-        if (isWindows()) {
-            speechStatus.innerHTML += " Click <a id=\"learn-install-pack\" href=\"https://support.microsoft.com/en-us/windows/language-packs-for-windows-a5094319-a92d-18de-5b53-1cfc697cfca8\">here</a> to learn how to install a language pack";
-            speechStatus.querySelector('#learn-install-pack')?.addEventListener('click', () => {
-                tabs.create({ url: "https://support.microsoft.com/en-us/windows/language-packs-for-windows-a5094319-a92d-18de-5b53-1cfc697cfca8" });
-            });
-        }
-        document.querySelector<HTMLDivElement>('.voice-selection-container')!.hidden = true;
-
-    }
-}
-
 function populateVoiceSelection(
     voiceSelect: HTMLSelectElement,
     userPreferredVoiceId: string | undefined,
@@ -321,7 +291,7 @@ function populateVoiceSelection(
 ): void {
     // Clear existing options
     voiceSelect.innerHTML = '';
-    const voicesForLanguage = voices.filter((voice) => voice.language.toLowerCase() === voiceLanguage.toLowerCase());
+    const voicesForLanguage = voices.filter((voice) => voice.language.toLowerCase().startsWith(voiceLanguage.toLowerCase()));
     // Populate the select element with available voices
     voicesForLanguage.forEach((voice) => {
         const option = document.createElement('option');

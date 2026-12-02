@@ -9,37 +9,33 @@
 
 <body>
   <div class="settings-container">
-    <h1>Namida OCR Settings</h1>
+    <h1>Namida OCR</h1>
 
     <div class="section">
-      <h2>Instructions</h2>
-      <ol style="margin-bottom: 10px;">
-        <li>Press <span id="shortcut-key">...</span> to show the snipping tool</li>
-        <li>Drag the curson to make a selection around a block of text</li>
-        <li>Recognized text is copied to the clipboard and appears in the bottom right of the page if the popup is
-          enabled.
-        </li>
-      </ol>
-      <Button id="change-shortcut">Change shortcut key</Button>
+      <h2>How to scan</h2>
+      <p id="scan-instructions" class="setting-description">
+        Press <strong id="shortcut-key">…</strong> and drag around the text. Namida copies it to your clipboard.
+      </p>
+      <button id="change-shortcut" type="button">Change shortcut</button>
     </div>
 
     <div class="section">
-      <h2>General</h2>
+      <h2>Results</h2>
       <div class="inline-setting">
         <input id="show-recognized-text-popup" type="checkbox" />
-        <label for="show-recognized-text-popup">Show recognized text popup</label>
+        <label for="show-recognized-text-popup">Show scan results on the page</label>
       </div>
-      <label for="window-timeout">Floating window timeout</label>
+      <label for="window-timeout">Close results after</label>
       <select id="window-timeout">
-        <option value="10000" selected>10 Seconds</option>
-        <option value="30000">30 Seconds</option>
+        <option value="10000">10 seconds</option>
+        <option value="30000" selected>30 seconds</option>
         <option value="60000">1 minute</option>
         <option value="-1">Never</option>
       </select>
-      <label for="furigana-type">Furigana display</label>
+      <label for="furigana-type">Furigana</label>
       <select id="furigana-type">
-        <option value="none" selected>None</option>
-        <option value="hiragana">Hiragana</option>
+        <option value="none">None</option>
+        <option value="hiragana" selected>Hiragana</option>
         <option value="katakana">Katakana</option>
       </select>
       <div style="margin-left: 5px;">
@@ -50,58 +46,55 @@
     </div>
 
     <div class="section">
-      <h2>Speech Synthesis</h2>
+      <h2>Read aloud</h2>
       <div class="inline-setting">
         <input id="show-speak-button" type="checkbox" />
-        <label for="show-speak-button">Show Speak button when available</label>
+        <label for="show-speak-button">Show Speak button</label>
       </div>
-      <p id="speech-status">Checking if Japanese voices are available...</p>
-      <div class="voice-selection-container">
-        <label for="voice-selection">Voice</label>
+      <p id="speech-status" class="setting-description" role="status" hidden>
+        No Japanese voice found. Install a Japanese language pack and restart your browser.
+        <a id="learn-install-pack" href="https://support.microsoft.com/en-us/windows/language-packs-for-windows-a5094319-a92d-18de-5b53-1cfc697cfca8" target="_blank" rel="noopener noreferrer" hidden>Windows help</a>
+      </p>
+      <div id="voice-controls" hidden>
+        <label for="voice-selection">Japanese voice</label>
         <select id="voice-selection"></select>
+        <button id="voice-demo-button" type="button">Preview voice</button>
       </div>
-      <Button id="voice-demo-button">Demo</Button>
     </div>
 
     <div class="section">
-      <h2>Advanced</h2>
-      <label for="ocr-backend">OCR Backend</label>
-      <select id="ocr-backend" title="Tesseract is faster, but you must manually set the correct text direction or the result will usually be wrong. PaddleOCR is slower, but usually more accurate on difficult text and is strongly recommended with GPU support enabled.">
-        <option value="tesseract">Tesseract</option>
+      <h2>Text recognition</h2>
+      <label for="ocr-backend">OCR engine</label>
+      <select id="ocr-backend" aria-describedby="ocr-backend-description">
         <option value="paddleonnx" selected>PaddleOCR</option>
+        <option value="tesseract">Tesseract</option>
       </select>
       <p class="setting-description" id="ocr-backend-description">
-        <strong>Tesseract:</strong> Faster and lighter, but you must manually choose the correct text direction. If this text direction setting does not match the source text, the OCR output will most likely be incorrect.
-        <br />
-        <strong>PaddleOCR:</strong> Usually more accurate for difficult text, but slower to start and scan. GPU support is highly recommended for practical scan speed when your browser and hardware allow it.
+        PaddleOCR is usually more accurate on difficult text. Tesseract is usually faster.
       </p>
       <div id="tesseract-settings" hidden>
-        <label for="upscaling-mode">Upscaling Mode</label>
+        <label for="upscaling-mode">Enlarge image before scanning</label>
         <select id="upscaling-mode" disabled>
-          <option value="none">None</option>
-          <option value="canvas" selected>Canvas</option>
-          <option value="tensorflow">Tensorflow</option>
+          <option value="none">Off</option>
+          <option value="canvas" selected>Standard (4×)</option>
+          <option value="tensorflow">AI (2×)</option>
         </select>
         <label for="tesseract-text-direction">Text direction</label>
-        <select id="tesseract-text-direction">
-          <option value="vertical" selected>Vertical (`jpn_vert`)</option>
-          <option value="horizontal">Horizontal (`jpn`)</option>
+        <select id="tesseract-text-direction" aria-describedby="text-direction-description">
+          <option value="vertical" selected>Vertical</option>
+          <option value="horizontal">Horizontal</option>
         </select>
+        <p class="setting-description" id="text-direction-description">Match the direction of the text you scan.</p>
       </div>
       <div id="paddle-settings" hidden>
-        <p class="setting-description">
-          PaddleOCR scans at the original size. If a tiny crop appears empty or incomplete, it retries once with Canvas upscaling.
-        </p>
         <div class="inline-setting">
-          <input id="enable-paddle-gpu" type="checkbox" />
-          <label for="enable-paddle-gpu">Enable GPU for PaddleOCR</label>
+          <input id="enable-paddle-gpu" type="checkbox" aria-describedby="paddle-gpu-description" />
+          <label for="enable-paddle-gpu">Use GPU acceleration</label>
         </div>
-        <p class="setting-description">
-          Tries WebGPU for OCR, with local CPU (WASM) fallback.
-        </p>
-        <p id="paddle-gpu-status" class="setting-description" role="status" aria-live="polite">Checking OCR status…</p>
+        <p id="paddle-gpu-description" class="setting-description">GPU acceleration can speed up text recognition.</p>
+        <p id="paddle-gpu-status" class="setting-description" role="status"></p>
         <details id="paddle-gpu-details" class="setting-description" hidden>
-          <summary>Acceleration details</summary>
+          <summary>GPU details</summary>
           <p id="paddle-gpu-detail-text"></p>
         </details>
         <button id="retry-paddle-gpu" type="button" hidden>Retry GPU</button>
@@ -109,10 +102,10 @@
     </div>
 
     <div class="section">
-      <h2>Debugging</h2>
+      <h2>Downloads</h2>
       <div class="inline-setting">
         <input id="save-ocr-crop" type="checkbox" />
-        <label for="save-ocr-crop">Save OCR Crop</label>
+        <label for="save-ocr-crop">Save snips as PNG</label>
       </div>
     </div>
   </div>

@@ -201,34 +201,35 @@ test('failed backend configuration releases that backend and allows the next req
 
 const { describePaddleAcceleration: describe } = load('ui/OcrAccelerationStatus.ts');
 
-test('GPU status does not claim acceleration until inference has succeeded', () => {
-    assert.match(describe(null, true).text, /next scan/);
+test('GPU status is quiet until the runtime starts and claims acceleration only after inference', () => {
+    assert.equal(describe(null, true).text, '');
+    assert.equal(describe({ requestedGpu: true, state: 'idle', provider: null }, true).text, '');
     const status = { requestedGpu: true, state: 'ready', provider: 'webgpu', successfulInferences: 0 };
-    assert.match(describe(status, true).text, /initialized/);
-    assert.match(describe({ ...status, successfulInferences: 1 }, true).text, /working/);
+    assert.equal(describe(status, true).text, 'GPU ready.');
+    assert.equal(describe({ ...status, successfulInferences: 1 }, true).text, 'Using GPU.');
 });
 
 test('GPU retry is offered for fallback, with preference changes distinguished from current execution', () => {
     const status = { requestedGpu: true, state: 'ready', provider: 'wasm', fallbackReason: 'Adapter unavailable' };
     assert.equal(describe(status, true).retryAvailable, true);
-    assert.match(describe(status, true).text, /CPU \(WASM\)/);
+    assert.equal(describe(status, true).text, 'GPU unavailable. Using CPU.');
     assert.equal(describe(status, true).detail, 'Adapter unavailable');
     assert.equal(describe(status, false).retryAvailable, false);
-    assert.match(describe(status, false).text, /changed GPU preference/);
+    assert.match(describe(status, false).text, /GPU setting applies on the next scan/);
     assert.equal(describe({ ...status, requestedGpu: false, fallbackReason: undefined }, false).retryAvailable, false);
 });
 
 test('the popup distinguishes CPU snips during GPU warmup from a failed GPU attempt', () => {
     const warming = { requestedGpu: true, state: 'ready', provider: 'wasm', gpuWarming: true };
-    assert.match(describe(warming, true).text, /Using CPU \(WASM\).*while WebGPU warms up/);
+    assert.equal(describe(warming, true).text, 'Using CPU.');
     assert.equal(describe(warming, true).retryAvailable, false);
-    assert.match(describe({ ...warming, provider: null, state: 'initializing' }, true).text, /Preparing CPU/);
+    assert.equal(describe({ ...warming, provider: null, state: 'initializing' }, true).text, 'Preparing to scan…');
 });
 
 test('initializing and failed GPU states remain distinct from a working provider', () => {
-    assert.match(describe({ requestedGpu: true, state: 'initializing' }, true).text, /Checking GPU/);
+    assert.equal(describe({ requestedGpu: true, state: 'initializing' }, true).text, 'Preparing to scan…');
     const failure = describe({ requestedGpu: true, state: 'failed', provider: 'webgpu', lastError: 'GPU lost' }, true);
-    assert.match(failure.text, /could not/);
+    assert.equal(failure.text, 'Could not scan text.');
     assert.equal(failure.detail, 'GPU lost');
 });
 
