@@ -67,8 +67,8 @@
       <h2>Advanced</h2>
       <label for="ocr-backend">OCR Backend</label>
       <select id="ocr-backend" title="Tesseract is faster, but you must manually set the correct text direction or the result will usually be wrong. PaddleOCR is slower, but usually more accurate on difficult text and is strongly recommended with GPU support enabled.">
-        <option value="tesseract" selected>Tesseract</option>
-        <option value="paddleonnx">PaddleOCR</option>
+        <option value="tesseract">Tesseract</option>
+        <option value="paddleonnx" selected>PaddleOCR</option>
       </select>
       <p class="setting-description" id="ocr-backend-description">
         <strong>Tesseract:</strong> Faster and lighter, but you must manually choose the correct text direction. If this text direction setting does not match the source text, the OCR output will most likely be incorrect.

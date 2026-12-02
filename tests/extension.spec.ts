@@ -225,11 +225,11 @@ async function seedExtensionSettings(
 function normalizeTestOcrBackend(
     backend: string | undefined,
 ): 'tesseract' | 'scribejs' | 'paddleonnx' {
-    if (backend === 'scribejs' || backend === 'paddleonnx') {
+    if (backend === 'tesseract' || backend === 'scribejs') {
         return backend;
     }
 
-    return 'tesseract';
+    return 'paddleonnx';
 }
 
 async function attachCaseResult(testInfo: TestInfo, result: OcrCaseResult) {

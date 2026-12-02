@@ -26,6 +26,8 @@ if (comparisonWorkers) {
 for (const model of jpnModels) {
     const runArgs = [
         './run-playwright-e2e.mjs',
+        '--backend',
+        'tesseract',
         '--model',
         model,
         '--results-subdir',

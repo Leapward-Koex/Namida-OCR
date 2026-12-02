@@ -62,16 +62,16 @@ When changing permissions, background execution, popup behavior, or shortcut flo
 - `npm run build:chrome`
 - `npm run build:firefox`
 - `npm run test:build`: validates automatic browser version ordering, local/CI identity, and package verification. `python -m unittest discover -s tests -p test_release_archives.py` checks release ZIP identity and layout.
-- `npm run prepare:paddleocr-onnx`: downloads the official PP-OCRv6 medium detector/recognizer ONNX repos, extracts the recognition dictionary from `inference.yml`, and refreshes the committed Chromium/server PaddleOCR bundle metadata for the experimental `paddleonnx` backend.
-- `npm run prepare:paddleocr-onnx:firefox`: downloads the official PP-OCRv6 small detector plus medium recognizer ONNX repos, extracts the recognition dictionary from `inference.yml`, and refreshes the committed Firefox default mixed PaddleOCR bundle metadata for the experimental `paddleonnx` backend.
-- `npm run prepare:paddleocr-onnx:mobile`: downloads the compact PP-OCRv6 tiny detector plus small recognizer ONNX repos, extracts the recognition dictionary from `inference.yml`, and refreshes the compact override PaddleOCR bundle metadata for the experimental `paddleonnx` backend.
-- `npm run test:e2e`: builds the Chromium extension with the default OCR model and runs the Playwright suite.
+- `npm run prepare:paddleocr-onnx`: downloads the official PP-OCRv6 medium detector/recognizer ONNX repos, extracts the recognition dictionary from `inference.yml`, and refreshes the committed Chromium/server PaddleOCR bundle metadata.
+- `npm run prepare:paddleocr-onnx:firefox`: downloads the official PP-OCRv6 small detector plus medium recognizer ONNX repos, extracts the recognition dictionary from `inference.yml`, and refreshes the committed Firefox default mixed PaddleOCR bundle metadata.
+- `npm run prepare:paddleocr-onnx:mobile`: downloads the compact PP-OCRv6 tiny detector plus small recognizer ONNX repos, extracts the recognition dictionary from `inference.yml`, and refreshes the compact override PaddleOCR bundle metadata.
+- `npm run test:e2e`: builds the Chromium extension with PaddleOCR by default and runs the Playwright suite.
 - `npm run test:e2e:tesseract`: runs the Chromium Playwright OCR suite with the bundled `tesseract` backend.
 - `npm run test:e2e:scribejs`: runs the Chromium Playwright OCR suite with the experimental `scribejs` backend.
-- `npm run test:e2e:paddleonnx`: runs the Chromium Playwright OCR suite with the experimental `paddleonnx` backend.
+- `npm run test:e2e:paddleonnx`: runs the Chromium Playwright OCR suite with the bundled `paddleonnx` backend.
 - `npm run test:e2e:paddleonnx:no-fallback`: disables Namida's CPU retry so WebGPU failures surface directly. It does not disable CPU operator placement inside an ORT WebGPU session. Failed workers must still be terminated.
-- `npm run test:e2e:compare-backends`: builds and runs the Playwright OCR dataset against the `tesseract`, experimental `scribejs`, and experimental `paddleonnx` backends, then writes a comparison summary to `test-results/`.
-- `npm run test:e2e:compare-models`: runs the OCR dataset against the bundled `jpn*` models and writes comparison output to `test-results/`.
+- `npm run test:e2e:compare-backends`: builds and runs the Playwright OCR dataset against `tesseract`, experimental `scribejs`, and `paddleonnx`, then writes a comparison summary to `test-results/`.
+- `npm run test:e2e:compare-models`: runs the OCR dataset with Tesseract against the bundled `jpn*` models and writes comparison output to `test-results/`.
 - `npm run test:paddle:unit`: runs preparation/CTC, geometry, reading-order, backend/runtime, capture-flow, scoring, and accuracy-gate tests without loading OCR models.
 - `npm run test:ocr:regression -- --actual <summary.json>`: runs `node scripts/check-ocr-regression.mjs` against `reports/ocr-performance.md` by default. Use `--baseline <before-summary.json>` for a controlled before/after comparison. It checks each baseline case, exact matches, and aggregate scores, including original/general cohorts. JSON with raw text additionally checks spacing-sensitive accuracy; extra cases cannot offset a regression. Changed labels, input hashes, or provider/model metadata invalidate comparisons.
 - `node scripts/run-ocr-dataset.mjs --build-dir <extension-dir> --results-subdir <name>`: runs a prepared Chromium Paddle build with fixed fixture input, CPU/WASM, and five workers, preserving comparison artifacts under `test-results/<name>/`.
@@ -79,7 +79,7 @@ When changing permissions, background execution, popup behavior, or shortcut flo
 
 When running Playwright from this repo, always use at least 5 workers/runners so failures surface quickly. The local runner wrappers clamp lower worker values up to `5`.
 
-The default OCR backend is `tesseract`. Normal builds expose popup settings that let users switch between bundled `tesseract` and experimental `paddleonnx` at runtime, while `NAMIDA_OCR_BACKEND` / `--env ocr_backend=...` still choose the build-time default backend.
+The default OCR backend is `paddleonnx`. Apply the build-time default when `OcrBackend` is absent from synced storage so existing profiles with no saved choice use the current default on upgrade. Save `OcrBackend` when the user switches engines in the popup. Normal builds offer bundled `paddleonnx` and `tesseract`, and `NAMIDA_OCR_BACKEND` or `--env ocr_backend=...` can change the build-time default.
 
 Firefox builds should package the smaller PP-OCRv6 `mobile_det_server_rec` mixed PaddleOCR bundle (`small_det` + `medium_rec`) by default to stay within Firefox add-on size limits. Chromium builds should continue to package the PP-OCRv6 `server` bundle (`medium_det` + `medium_rec`) by default unless `NAMIDA_PADDLE_ONNX_MODEL_VARIANT` / `--env paddleonnx_model_variant=...` explicitly overrides that selection.
 
@@ -88,11 +88,11 @@ Playwright exercises the Chromium extension harness. The separate release suite 
 ## OCR Test Expectations
 
 - The recognized text popup is enabled by default. When disabled, OCR still copies successful results to the clipboard and skips the floating progress, result, and error states.
-- The default OCR model is `jpn_vert`.
+- The default Tesseract OCR model is `jpn_vert`.
 - The optional `scribejs` backend is experimental. Treat timeouts or missing OCR output as runtime integration failures first, not as OCR-quality regressions.
-- The optional `paddleonnx` backend is experimental and runs pure PaddleOCR ONNX inference with no Tesseract fallback. Investigate startup/session failures and unexpected missing regions or empty output on known-text fixtures as integration issues first. A blank image should return no text.
+- The `paddleonnx` backend runs pure PaddleOCR ONNX inference with no Tesseract fallback. Investigate startup/session failures and unexpected missing regions or empty output on known-text fixtures as integration issues first. A blank image should return no text.
 - Chromium/server and Firefox/mobile PaddleOCR bundles may have different package sizes, startup time, and OCR accuracy characteristics. Evaluate regressions against the bundle that the target browser actually ships.
-- The popup presents `tesseract` as the faster/lower-accuracy option and experimental `paddleonnx` as the slower/higher-accuracy option. Tesseract-only and Paddle-only controls should stay scoped to the matching backend in the popup.
+- The popup presents `tesseract` as the faster/lower-accuracy option and `paddleonnx` as the slower/higher-accuracy option. Tesseract-only and Paddle-only controls should stay scoped to the matching backend in the popup.
 - Tesseract popup settings include a text-direction selector that maps to bundled `jpn` vs `jpn_vert` model selection. Keep that mapping local to the bundled extension assets.
 - Tesseract page segmentation is not user-configurable in the popup. It should be derived automatically from the selected text direction/model: `jpn_vert` uses single-block vertical and `jpn` uses single-block.
 - Tesseract retains the original OCR candidate and makes at most one resize/white-border retry for empty or low-confidence results. Preserve its conservative confidence, score, Japanese-ratio, and text-retention guards; unconditional preprocessing regresses existing samples. Keep these heuristics scoped to Tesseract.

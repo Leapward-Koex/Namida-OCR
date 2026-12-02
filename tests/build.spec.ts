@@ -11,5 +11,9 @@ test('popup identifies its bundled build without starting OCR, offline', async (
     expect(info.versionName).toBe(manifest.version_name);
     expect(info.commit).toMatch(/^[a-f0-9]{40}$/);
     expect(info.browser).toBe('chrome');
+    const usesPaddle = info.ocrBackend === 'paddleonnx';
+    await expect(page.getByLabel('OCR Backend')).toHaveValue(usesPaddle ? 'paddleonnx' : 'tesseract');
+    await expect(page.locator(usesPaddle ? '#paddle-settings' : '#tesseract-settings')).toBeVisible();
+    expect(await serviceWorker.evaluate(() => chrome.storage.sync.get('OcrBackend'))).toEqual({});
     expect(await serviceWorker.evaluate(() => chrome.offscreen.hasDocument())).toBe(false);
 });

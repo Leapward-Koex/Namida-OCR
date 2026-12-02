@@ -20,25 +20,31 @@ async function flush() {
     for (let index = 0; index < 20; index += 1) await Promise.resolve();
 }
 
-test('capture settings apply manual upscaling by backend and default the result popup to on', async () => {
+test('settings default to Paddle, honor saved engines, and apply upscaling by backend', async () => {
     const stored = {};
     const upscale = { None: 0, Canvas: 1, TensorFlow: 2 };
     const context = vm.createContext({
-        exports: {}, __NAMIDA_OCR_MODEL__: 'jpn_vert', __NAMIDA_OCR_BACKEND__: 'tesseract',
+        exports: {}, __NAMIDA_OCR_MODEL__: 'jpn_vert', __NAMIDA_OCR_BACKEND__: 'paddleonnx',
         require: name => name === './UpscaleMethod' ? { UpscaleMethod: upscale } : {},
         chrome: { runtime: {}, storage: { sync: { get(keys, callback) {
-            assert.deepEqual(Array.from(keys), ['OcrBackend', 'UpscalingMode', 'ShowRecognizedTextPopup']);
+            if (typeof keys === 'string') {
+                assert.equal(keys, 'OcrBackend');
+            } else {
+                assert.deepEqual(Array.from(keys), ['OcrBackend', 'UpscalingMode', 'ShowRecognizedTextPopup']);
+            }
             callback(stored);
         } } } },
     });
     vm.runInContext(compile('../src/interfaces/Storage.ts'), context);
     for (const engine of [undefined, 'tesseract', 'paddleonnx', 'scribejs']) {
-        stored.OcrBackend = engine;
+        if (engine !== undefined) stored.OcrBackend = engine;
+        const expectedBackend = engine ?? 'paddleonnx';
+        assert.equal(await context.exports.Settings.getOcrBackend(), expectedBackend);
         for (const [mode, manual] of [[undefined, 1], ['old-setting', 1], ['none', 0], ['canvas', 1], ['tensorflow', 2]]) {
             stored.UpscalingMode = mode;
             const settings = await context.exports.Settings.getCaptureSettings();
-            assert.equal(settings.backend, engine ?? 'tesseract');
-            assert.equal(settings.upscale, engine === 'paddleonnx' ? 0 : manual);
+            assert.equal(settings.backend, expectedBackend);
+            assert.equal(settings.upscale, expectedBackend === 'paddleonnx' ? 0 : manual);
             assert.equal(settings.showRecognizedTextPopup, true);
         }
     }

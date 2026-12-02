@@ -4,7 +4,7 @@ import path from 'node:path';
 
 const args = process.argv.slice(2);
 const DEFAULT_OCR_MODEL = 'jpn_vert';
-const DEFAULT_OCR_BACKEND = 'tesseract';
+const DEFAULT_OCR_BACKEND = 'paddleonnx';
 const MIN_PLAYWRIGHT_WORKERS = 5;
 const baseResultsDir = path.resolve(process.cwd(), 'test-results');
 const {

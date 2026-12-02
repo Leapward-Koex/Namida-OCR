@@ -185,9 +185,9 @@ def run_scenarios(driver, extension_origin, fixture_origin, browser, check):
 
     with check("Fresh popup, registered shortcut and speech availability"):
         show_popup()
-        assert_setting(driver, "#ocr-backend", "tesseract")
-        assert_setting(driver, "#tesseract-text-direction", "vertical")
-        assert_setting(driver, "#upscaling-mode", "canvas")
+        assert_setting(driver, "#ocr-backend", "paddleonnx")
+        assert element(driver, "#paddle-settings").is_displayed()
+        assert not element(driver, "#tesseract-settings").is_displayed()
         wait(driver, lambda d: element(d, "#shortcut-key").text.lower() == "alt+q",
              "The extension did not register its default shortcut")
         assert element(driver, "#build-version").text, "The popup build identity was empty"
@@ -208,10 +208,31 @@ def run_scenarios(driver, extension_origin, fixture_origin, browser, check):
             driver.close()
             driver.switch_to.window(popup)
 
+    with check("First snip uses PaddleOCR with automatic acceleration") as step:
+        assert element(driver, "#enable-paddle-gpu").is_selected()
+        choose(driver, "#furigana-type", "none")
+        show_fixture()
+        snip(driver, "#horizontal", title)
+        assert_result(driver, "本日は晴天です。")
+        dismiss(driver)
+        show_popup()
+        # Firefox can still be warming its GPU while serving real snips on WASM.
+        def provider_status(d):
+            value = element(d, "#paddle-gpu-status").text
+            active = ("GPU (WebGPU) is working.", "Using CPU (WASM)", "GPU unavailable. Using CPU (WASM)",
+                      "WebGPU is initialized;")
+            return value if value.startswith(active) else None
+
+        step["acceleration"] = wait(driver, provider_status, "Missing provider after the first PaddleOCR snip")
+
     with check("Saved popup preferences survive reopening"):
+        choose(driver, "#ocr-backend", "tesseract")
         choose(driver, "#window-timeout", "-1")
         choose(driver, "#furigana-type", "katakana")
         show_popup()
+        assert_setting(driver, "#ocr-backend", "tesseract")
+        assert_setting(driver, "#tesseract-text-direction", "vertical")
+        assert_setting(driver, "#upscaling-mode", "canvas")
         assert_setting(driver, "#window-timeout", "-1")
         assert_setting(driver, "#furigana-type", "katakana")
         assert element(driver, "#furigana-example rt").text == "ニ"
@@ -237,25 +258,9 @@ def run_scenarios(driver, extension_origin, fixture_origin, browser, check):
         assert not driver.find_elements(By.CSS_SELECTOR, f"{RESULT} rt")
         dismiss(driver)
 
-    with check("PaddleOCR snip with the default acceleration preference") as step:
+    with check("Switch PaddleOCR to CPU and persist the preference"):
         show_popup()
         choose(driver, "#ocr-backend", "paddleonnx")
-        assert element(driver, "#enable-paddle-gpu").is_selected()
-        show_fixture()
-        snip(driver, "#horizontal", title)
-        assert_result(driver, "本日は晴天です。")
-        dismiss(driver)
-        show_popup()
-        # Firefox can still be warming its GPU while serving real snips on WASM.
-        def provider_status(d):
-            value = element(d, "#paddle-gpu-status").text
-            active = ("GPU (WebGPU) is working.", "Using CPU (WASM)", "GPU unavailable. Using CPU (WASM)",
-                      "WebGPU is initialized;")
-            return value if value.startswith(active) else None
-
-        step["acceleration"] = wait(driver, provider_status, "Missing provider after the first PaddleOCR snip")
-
-    with check("Switch PaddleOCR to CPU and persist the preference"):
         element(driver, "#enable-paddle-gpu").click()
         show_popup()
         assert_setting(driver, "#ocr-backend", "paddleonnx")

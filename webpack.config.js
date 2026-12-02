@@ -90,7 +90,7 @@ function resolvePaddleOcrModelVariant(browser, env) {
 module.exports = (env = {}) => {
     const browser = env.browser || 'firefox';
     const ocrModel = env.ocr_model || process.env.NAMIDA_OCR_MODEL || 'jpn_vert';
-    const ocrBackend = env.ocr_backend || process.env.NAMIDA_OCR_BACKEND || 'tesseract';
+    const ocrBackend = env.ocr_backend || process.env.NAMIDA_OCR_BACKEND || 'paddleonnx';
     const paddleOcrModelVariant = resolvePaddleOcrModelVariant(browser, env);
     const disablePaddleOnnxWasmFallback = normalizeBooleanEnvFlag(
         env.paddleonnx_disable_wasm_fallback ?? process.env.NAMIDA_PADDLE_ONNX_DISABLE_WASM_FALLBACK,
