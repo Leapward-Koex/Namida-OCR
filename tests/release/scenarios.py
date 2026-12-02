@@ -35,6 +35,25 @@ def assert_setting(driver, selector, value):
          f"Expected {selector} to load {value!r}")
 
 
+def assert_speech_availability(driver):
+    def matches_browser(d):
+        voice_ids = d.execute_script("""
+            return window.speechSynthesis.getVoices()
+                .filter(voice => voice.voiceURI && voice.lang.toLowerCase().startsWith('ja-jp'))
+                .map(voice => voice.voiceURI);
+        """)
+        picker = element(d, "#voice-selection")
+        preview = element(d, "#voice-demo-button")
+        help_text = element(d, "#speech-status")
+        if not voice_ids:
+            return (not picker.is_displayed() and not preview.is_displayed() and help_text.is_displayed()
+                    and "Japanese language pack" in help_text.text)
+        return (picker.is_displayed() and preview.is_displayed() and not help_text.is_displayed()
+                and [option.get_property("value") for option in Select(picker).options] == voice_ids)
+
+    wait(driver, matches_browser, "The popup did not reflect the browser's Japanese voice availability")
+
+
 def open_fixture(driver, url, browser):
     driver.get(url)
     wait(driver, lambda d: d.execute_script(
@@ -191,9 +210,7 @@ def run_scenarios(driver, extension_origin, fixture_origin, browser, check):
         wait(driver, lambda d: element(d, "#shortcut-key").text.lower() == "alt+q",
              "The extension did not register its default shortcut")
         assert element(driver, "#build-version").text, "The popup build identity was empty"
-        wait(driver, lambda d: element(d, "#voice-selection").is_displayed() and
-             Select(element(d, "#voice-selection")).options,
-             "The popup did not offer a Japanese voice")
+        assert_speech_availability(driver)
         if browser == "firefox":
             assert not element(driver, "#change-shortcut").is_displayed()
             assert "about:addons" in element(driver, "body").text

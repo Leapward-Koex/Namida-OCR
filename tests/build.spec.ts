@@ -17,3 +17,34 @@ test('popup identifies its bundled build without starting OCR, offline', async (
     expect(await serviceWorker.evaluate(() => chrome.storage.sync.get('OcrBackend'))).toEqual({});
     expect(await serviceWorker.evaluate(() => chrome.offscreen.hasDocument())).toBe(false);
 });
+
+test('popup updates its speech controls when a Japanese voice becomes available', async ({ page, extensionId }) => {
+    await page.addInitScript(() => {
+        Object.defineProperty(window.speechSynthesis, 'getVoices', {
+            configurable: true,
+            value: () => [],
+        });
+    });
+    await page.goto(`chrome-extension://${extensionId}/ui/popup.html`);
+
+    const guidance = page.locator('#speech-status');
+    const voiceSelect = page.getByLabel('Japanese voice');
+    const preview = page.getByRole('button', { name: 'Preview voice', includeHidden: true });
+    await expect(guidance).toBeVisible();
+    await expect(guidance).toContainText('Install a Japanese language pack');
+    await expect(voiceSelect).toBeHidden();
+    await expect(preview).toBeHidden();
+
+    await page.evaluate(() => {
+        Object.defineProperty(window.speechSynthesis, 'getVoices', {
+            value: () => [{ voiceURI: 'test-ja-JP', name: 'Test Japanese voice', lang: 'ja-JP' }],
+        });
+        window.speechSynthesis.dispatchEvent(new Event('voiceschanged'));
+    });
+
+    await expect(voiceSelect).toBeVisible();
+    await expect(voiceSelect.locator('option')).toHaveText(['Test Japanese voice']);
+    await expect(voiceSelect).toHaveValue('test-ja-JP');
+    await expect(preview).toBeVisible();
+    await expect(guidance).toBeHidden();
+});
