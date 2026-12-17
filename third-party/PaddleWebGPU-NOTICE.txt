@@ -1,0 +1,73 @@
+Namida PaddleOCR WebGPU shader notices
+=====================================
+
+Namida generates the WGSL source in libs/paddleocr/webgpu-programs.json
+at build time for WebGPU pipeline compilation. Namida selects operator
+variants using representative tensor shapes and attributes, packages the
+generated shader bodies as JSON and adds the device's supported WGSL
+feature directives at runtime.
+
+ONNX Runtime Web 1.24.3
+-----------------------
+
+https://github.com/microsoft/onnxruntime
+
+The shader generators come from the onnxruntime-web package under
+lib/wasm/jsep/webgpu/, including program-manager.ts and the operator
+implementations in ops/. The TensorFlow.js portions are identified below.
+
+MIT License
+
+Copyright (c) Microsoft Corporation. All rights reserved.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+TensorFlow.js portions in ONNX Runtime Web
+-----------------------------------------
+
+https://github.com/tensorflow/tfjs
+
+ONNX Runtime Web uses and adapts TensorFlow.js code in
+lib/wasm/jsep/webgpu/ops/3rd-party/. The following TensorFlow.js files
+contribute to the generated shaders.
+
+Copyright 2019 Google LLC. All Rights Reserved.
+  tfjs-backend-webgpu/src/conv2d_mm_webgpu.ts
+  tfjs-backend-webgpu/src/matmul_packed_webgpu.ts
+
+Copyright 2020 Google LLC. All Rights Reserved.
+  tfjs-core/src/ops/conv_util.ts
+
+Copyright 2021 Google LLC. All Rights Reserved.
+  tfjs-backend-webgpu/src/activation_util.ts
+  tfjs-backend-webgpu/src/conv_backprop_webgpu.ts
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+The full Apache License is included in third-party/Apache-2.0.txt.

@@ -65,8 +65,9 @@ function harness() {
                     reply = { type: 'initialized', id };
                 } else {
                     this.count++;
-                    const dims = request.key === 'detector' ? [1, 1, 2, 2] : [1, 1, 18710];
-                    const output = injected?.output ?? { type: 'float32', dims, data: new Float32Array(dims.at(-1) * dims.at(-2)) };
+                    const output = injected?.output ?? (request.key === 'detector'
+                        ? { type: 'float32', dims: [1, 1, 2, 2], data: new Float32Array(4) }
+                        : { type: 'float32', dims: [1, 1, 2], ctcClasses: 18710, data: new Float32Array([0, 1]) });
                     reply = { type: 'result', id, output };
                 }
                 reply.diagnostics = { provider: this.provider, sessionKeys: [...this.models], successfulInferences: this.count };

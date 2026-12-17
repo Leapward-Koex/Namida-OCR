@@ -92,6 +92,7 @@ module.exports = (env = {}) => {
     const ocrModel = env.ocr_model || process.env.NAMIDA_OCR_MODEL || 'jpn_vert';
     const ocrBackend = env.ocr_backend || process.env.NAMIDA_OCR_BACKEND || 'paddleonnx';
     const paddleOcrModelVariant = resolvePaddleOcrModelVariant(browser, env);
+    const includePaddlePrograms = browser === 'chrome' && paddleOcrModelVariant === 'server' && ocrBackend !== 'scribejs';
     const disablePaddleOnnxWasmFallback = normalizeBooleanEnvFlag(
         env.paddleonnx_disable_wasm_fallback ?? process.env.NAMIDA_PADDLE_ONNX_DISABLE_WASM_FALLBACK,
     );
@@ -188,6 +189,7 @@ module.exports = (env = {}) => {
                 __NAMIDA_OCR_BACKEND__: JSON.stringify(resolvedOcrBackend),
                 __NAMIDA_OCR_MODEL__: JSON.stringify(ocrModel),
                 __NAMIDA_PADDLE_ONNX_DISABLE_WASM_FALLBACK__: JSON.stringify(disablePaddleOnnxWasmFallback),
+                __NAMIDA_PADDLE_WEBGPU_PROGRAMS__: JSON.stringify(includePaddlePrograms),
             }),
             new CopyPlugin({
                 patterns: [
@@ -265,6 +267,11 @@ module.exports = (env = {}) => {
                         compilation.hooks.processAssets.tap({ name: 'GenerateManifestPlugin',
                             stage: webpack.Compilation.PROCESS_ASSETS_STAGE_ADDITIONAL }, () => {
                             const buildInfo = createBuildInfo({ versionOverride: env.build_number });
+                            if (includePaddlePrograms) {
+                                const { generatePaddlePrograms } = require('./scripts/paddle-webgpu-programs.cjs');
+                                compilation.emitAsset('libs/paddleocr/webgpu-programs.json',
+                                    new webpack.sources.RawSource(JSON.stringify(generatePaddlePrograms())));
+                            }
                             compilation.emitAsset('manifest.json', new webpack.sources.RawSource(JSON.stringify(createManifest(buildInfo), null, 2)));
                             compilation.emitAsset('build-info.json', new webpack.sources.RawSource(JSON.stringify({
                                 ...buildInfo, browser, ocrBackend: resolvedOcrBackend, ocrModel, paddleOcrModelVariant,

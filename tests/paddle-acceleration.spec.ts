@@ -42,6 +42,17 @@ test.describe('Paddle acceleration and recovery', () => {
         await withProbe(fixtures, testInfo, 'healthy', async (probe) => {
             await probe.scan();
             const before = await requireHardware(probe);
+            const warmed = await probe.observations();
+            const attempts = total(warmed, 'asyncPipelines');
+            if (attempts) {
+                // Verify actual JSEP reuse of the same WGSL on this device. The
+                // deadline can expire before the whole list has compiled.
+                expect(attempts).toBeLessThanOrEqual(70);
+                expect(total(warmed, 'matchingPrograms')).toBeGreaterThan(0);
+                await probe.scan();
+                expect(total(await probe.observations(), 'asyncPipelines')).toBe(attempts);
+                expect((await probe.status())?.generation).toBe(before.generation);
+            }
             await fixtures.page.reload();
             await expect(fixtures.page.locator('#paddle-gpu-status')).toHaveText('Using GPU.');
             const details = fixtures.page.locator('#paddle-gpu-details');
@@ -162,6 +173,25 @@ test.describe('Paddle acceleration and recovery', () => {
             const generation = status?.generation;
             await probe.scan();
             expect((await probe.status())?.generation).toBe(generation);
+        });
+    });
+
+    test('a WebGPU validation error during a completed run triggers fresh CPU recovery', async ({ context, page, serviceWorker, extensionId }, testInfo) => {
+        const fixtures = { context, page, serviceWorker, extensionId };
+        await withProbe(fixtures, testInfo, 'healthy', async (probe) => {
+            await probe.scan();
+            const before = await requireHardware(probe);
+            const armed = await probe.command('invalidate-next-submit');
+            expect(armed.error).toBeUndefined();
+            await probe.scan();
+            const status = await probe.status();
+            expect(status?.provider).toBe('wasm');
+            expect(status?.fallbackReason).toMatch(/WebGPU validation error during inference/i);
+            expect(status!.generation).toBeGreaterThan(before.generation);
+            const observations = await probe.observations();
+            expect(observations.workers.find((worker: any) => worker.state?.injectedValidationError)?.terminated).toBe(true);
+            await probe.scan();
+            expect((await probe.status())?.generation).toBe(status!.generation);
         });
     });
 
@@ -391,14 +421,17 @@ function installHostProbe(initialFault: Fault) {
 }
 
 // Runs in the copied ONNX worker. Real model/session/run code remains untouched;
-// only browser capabilities, GPUDevice destruction, and one reply are controlled.
+// only browser capabilities, GPUDevice faults, and one reply are controlled.
 function installWorkerProbe() {
     const scope: any = globalThis;
     const nativePost = scope.postMessage.bind(scope);
     const devices: any[] = [];
     const state: any = { adapterRequests: 0, devices: 0, submits: 0, dispatches: 0, droppedResults: 0, destroyedDuringRun: 0, activeRunIds: [], destroyedWithPendingRunIds: [], lost: [], hookErrors: [] };
+    state.asyncPipelines = 0;
+    state.matchingPrograms = 0;
     let dropNextResult = false;
     let destroyOnNextSubmit = false;
+    let invalidateNextSubmit = false;
     const publish = (controlId?: number, result?: any) => nativePost({ __namidaGpuTest: true, state, controlId, result });
     scope.postMessage = (message: any, transfer?: any) => {
         if (message?.type === 'result' || message?.type === 'error') {
@@ -442,10 +475,35 @@ function installWorkerProbe() {
                             const device = await requestDevice(descriptor);
                             devices.push(device);
                             state.devices++;
+                            if (device.createComputePipelineAsync) {
+                                const warmed = new Set<string>();
+                                const sources = new WeakMap<object, string>();
+                                const shader = device.createShaderModule.bind(device);
+                                const compile = device.createComputePipelineAsync.bind(device);
+                                Object.defineProperty(device, 'createShaderModule', { value: (descriptor: any) => {
+                                    const module = shader(descriptor);
+                                    sources.set(module, descriptor.code);
+                                    if (warmed.has(descriptor.code)) state.matchingPrograms++;
+                                    return module;
+                                } });
+                                Object.defineProperty(device, 'createComputePipelineAsync', { value: (descriptor: any) => {
+                                    state.asyncPipelines++;
+                                    warmed.add(sources.get(descriptor.compute.module)!);
+                                    return compile(descriptor);
+                                } });
+                            }
                             const submit = device.queue.submit.bind(device.queue);
                             Object.defineProperty(device.queue, 'submit', { value: (commands: any) => {
                                 state.submits++;
                                 const result = submit(commands);
+                                if (invalidateNextSubmit) {
+                                    invalidateNextSubmit = false;
+                                    // Generate a real asynchronous validation error on the same
+                                    // device without rejecting session.run() or losing the device.
+                                    device.createSampler({ maxAnisotropy: 0 });
+                                    state.injectedValidationError = true;
+                                    publish();
+                                }
                                 if (destroyOnNextSubmit) {
                                     destroyOnNextSubmit = false;
                                     state.destroyedDuringRun++;
@@ -471,6 +529,7 @@ function installWorkerProbe() {
         }
         if (command === 'drop-next-result') dropNextResult = true;
         if (command === 'destroy-on-next-submit') destroyOnNextSubmit = true;
+        if (command === 'invalidate-next-submit') invalidateNextSubmit = true;
         if (command === 'destroy-device') {
             for (const device of devices) device.destroy();
             publish(event.data.controlId, { destroyed: devices.length });

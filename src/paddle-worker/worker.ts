@@ -1,4 +1,6 @@
 import type * as Ort from 'onnxruntime-web';
+import type { PipelineDevice, warmPaddlePipelines } from './warmPaddlePipelines';
+import { compactCtcOutput } from '../background/ocr/PaddleOnnxModelContract';
 import type {
     PaddleAdapterInfo, PaddleExecutionProvider, PaddleModelInput, PaddleModelOutput,
     PaddleWorkerDiagnostics, PaddleWorkerError, PaddleWorkerRequest, PaddleWorkerResponse,
@@ -8,6 +10,11 @@ interface WorkerAdapter {
     isFallbackAdapter?: boolean;
     info?: PaddleAdapterInfo;
     requestAdapterInfo?: () => Promise<PaddleAdapterInfo>;
+}
+
+const GPU_ERROR_FILTERS = ['validation', 'out-of-memory', 'internal'] as const;
+interface WorkerDevice extends PipelineDevice {
+    lost: Promise<{ reason?: string; message?: string }>;
 }
 
 export interface PaddleWorkerScope {
@@ -26,12 +33,12 @@ class WorkerFailure extends Error {
 }
 
 /** One provider per worker; the supervisor terminates this entire realm to recover. */
-export function installPaddleWorker(scope: PaddleWorkerScope, ort: typeof Ort): void {
+export function installPaddleWorker(scope: PaddleWorkerScope, ort: typeof Ort, warmPipelines?: typeof warmPaddlePipelines): void {
     let configuration: { provider: PaddleExecutionProvider; runtimeBaseUrl: string; modelBaseUrl: string } | undefined;
     let adapterInfo: PaddleAdapterInfo | undefined;
     let initialized = false;
     let fatal: WorkerFailure | undefined;
-    let observedDevice: unknown;
+    let observedDevice: WorkerDevice | undefined;
     let successfulInferences = 0;
     let queue = Promise.resolve();
     const sessions = new Map<string, { path: string; session: Ort.InferenceSession }>();
@@ -51,9 +58,7 @@ export function installPaddleWorker(scope: PaddleWorkerScope, ort: typeof Ort): 
         if (configuration?.provider !== 'webgpu') return;
         // JSEP publishes its actual device after initialization. Let ORT choose
         // required features/limits rather than supplying an underspecified device.
-        const device = await ort.env.webgpu.device as unknown as {
-            lost?: Promise<{ reason?: string; message?: string }>;
-        };
+        const device = await ort.env.webgpu.device as unknown as WorkerDevice;
         if (!device?.lost) throw new WorkerFailure('provider', 'ONNX Runtime did not expose its WebGPU device.');
         if (device === observedDevice) return;
         observedDevice = device;
@@ -78,7 +83,7 @@ export function installPaddleWorker(scope: PaddleWorkerScope, ort: typeof Ort): 
         return url.href;
     }
 
-    async function ensureSession(key: unknown, path: unknown): Promise<Ort.InferenceSession> {
+    async function ensureSession(key: unknown, path: unknown, beforeCreate?: Promise<unknown>): Promise<Ort.InferenceSession> {
         assertKey(key);
         const url = resolveModelPath(path);
         const existing = sessions.get(key);
@@ -92,6 +97,10 @@ export function installPaddleWorker(scope: PaddleWorkerScope, ort: typeof Ort): 
             if (!model.byteLength) throw new Error('empty model file');
         } catch (error) {
             throw new WorkerFailure('model', `Unable to load bundled ONNX model ${key}: ${errorMessage(error)}`);
+        }
+        if (beforeCreate) {
+            await beforeCreate;
+            if (fatal) throw fatal;
         }
         let session: Ort.InferenceSession;
         try {
@@ -163,14 +172,18 @@ export function installPaddleWorker(scope: PaddleWorkerScope, ort: typeof Ort): 
             throw new WorkerFailure('input', 'Models must be an array of bundled model paths.');
         }
         configuration = next;
+        const firefox = next.runtimeBaseUrl.startsWith('moz-extension:');
         if (!initialized) {
             ort.env.wasm.proxy = false;
             // Extension workers are not cross-origin isolated. Never spawn ORT's
             // own proxy/thread workers or depend on SharedArrayBuffer availability.
             ort.env.wasm.numThreads = 1;
+            // Firefox serves early snips from a dedicated CPU worker. Load the
+            // smaller bundled WASM pair there. Only the GPU worker needs JSEP.
+            const runtime = firefox && next.provider === 'wasm' ? 'ort-wasm-simd-threaded' : 'ort-wasm-simd-threaded.jsep';
             ort.env.wasm.wasmPaths = {
-                mjs: new URL('ort-wasm-simd-threaded.jsep.mjs', next.runtimeBaseUrl).href,
-                wasm: new URL('ort-wasm-simd-threaded.jsep.wasm', next.runtimeBaseUrl).href,
+                mjs: new URL(runtime + '.mjs', next.runtimeBaseUrl).href,
+                wasm: new URL(runtime + '.wasm', next.runtimeBaseUrl).href,
             };
             if (next.provider === 'webgpu') {
                 const gpu = scope.navigator?.gpu;
@@ -192,10 +205,41 @@ export function installPaddleWorker(scope: PaddleWorkerScope, ort: typeof Ort): 
             }
             initialized = true;
         }
-        for (const model of request.models ?? []) {
-            if (!model || typeof model !== 'object') throw new WorkerFailure('input', 'Invalid bundled model entry.');
-            await ensureSession(model.key, model.path);
+        const models = request.models ?? [];
+        if (firefox && models.length === 2 && models[0]?.key === 'detector' && models[1]?.key === 'recognizer') {
+            // Overlap unpacking the recognizer from the XPI with detector startup.
+            // ORT is serial per worker. Drain both reads on failure so a later
+            // command cannot enter ORT while the detector is still initializing.
+            const detector = ensureSession(models[0].key, models[0].path);
+            const recognizer = ensureSession(models[1].key, models[1].path, detector);
+            for (const result of await Promise.allSettled([detector, recognizer])) {
+                if (result.status === 'rejected') throw result.reason;
+            }
+            if (fatal) throw fatal;
+            return;
         }
+        // Run the optional compiler once, on the detector's actual device.
+        // Overlap the next file read, but keep session creation and inference
+        // outside its GPU scopes. The deadline may leave jobs already submitted.
+        let preparing: Promise<void> | undefined;
+        try {
+            for (const model of models) {
+                if (!model || typeof model !== 'object') throw new WorkerFailure('input', 'Invalid bundled model entry.');
+                const newDetector = model.key === 'detector' && !sessions.has(model.key);
+                await ensureSession(model.key, model.path, preparing);
+                if (newDetector && observedDevice && warmPipelines) {
+                    const hints = resolveModelPath('webgpu-programs.json');
+                    preparing = warmPipelines(observedDevice, hints).catch(() => {
+                        // Optional hints must never discard a valid session.
+                    });
+                }
+            }
+        } finally {
+            // A direct scan may only initialize the detector. A failed read
+            // must also finish this command before the next one enters ORT.
+            if (preparing) await preparing;
+        }
+        if (fatal) throw fatal;
     }
 
     async function run(request: Extract<PaddleWorkerRequest, { type: 'run' }>): Promise<PaddleModelOutput> {
@@ -215,22 +259,51 @@ export function installPaddleWorker(scope: PaddleWorkerScope, ort: typeof Ort): 
         try {
             try { input = new ort.Tensor('float32', request.input.data, request.input.dims); }
             catch (error) { throw new WorkerFailure('input', `Invalid ONNX input tensor: ${errorMessage(error)}`); }
-            try { outputs = await session.run({ [session.inputNames[0]]: input }); }
-            catch (error) {
+            // JSEP can finish a run while WebGPU reports a validation or allocation
+            // error separately. Check one set of scopes for the entire inference
+            // before accepting its output, including Firefox's warmup probes.
+            const device = observedDevice;
+            let scopes = 0;
+            let errors: Array<{ message: string } | null> = [];
+            try {
+                if (typeof device?.pushErrorScope === 'function' && typeof device.popErrorScope === 'function') {
+                    for (const filter of GPU_ERROR_FILTERS) {
+                        device.pushErrorScope(filter);
+                        scopes++;
+                    }
+                }
+                outputs = await session.run({ [session.inputNames[0]]: input });
+            } catch (error) {
                 if (fatal) throw fatal;
                 throw new WorkerFailure(isInputError(error) ? 'input' : isModelError(error) ? 'model' : 'provider',
                     `ONNX inference failed: ${errorMessage(error)}`);
+            } finally {
+                if (device && scopes) {
+                    // Pop in reverse order without a separate round trip per filter.
+                    errors = await Promise.all(Array.from({ length: scopes }, () => device.popErrorScope()));
+                }
             }
             if (fatal) throw fatal;
+            const index = errors.findIndex(error => error !== null);
+            if (index >= 0) {
+                const filter = GPU_ERROR_FILTERS[scopes - 1 - index];
+                throw new WorkerFailure('provider', `WebGPU ${filter} error during inference: ${errors[index]!.message}`);
+            }
             const output = outputs[session.outputNames[0]];
             if (!output || output.type !== 'float32') throw new WorkerFailure('model', 'PaddleOCR model returned no float32 output.');
             let data: Ort.Tensor.DataType;
             try { data = output.data; }
             catch { throw new WorkerFailure('model', 'PaddleOCR output data is not accessible on the CPU.'); }
             if (!(data instanceof Float32Array)) throw new WorkerFailure('model', 'PaddleOCR output must contain float32 data.');
-            // ORT owns the original buffer. Copy before disposing and transfer only
-            // the independent copy; root validates detector/CTC output dimensions.
-            const result: PaddleModelOutput = { type: 'float32', data: new Float32Array(data), dims: [...output.dims] };
+            // Never transfer ORT-owned storage. Reduce recognition before disposal
+            // so a line only needs two transferred floats per timestep.
+            let result: PaddleModelOutput;
+            if (request.key === 'recognizer') {
+                try { result = compactCtcOutput({ type: output.type, data, dims: output.dims }); }
+                catch (error) { throw new WorkerFailure('model', errorMessage(error)); }
+            } else {
+                result = { type: 'float32', data: new Float32Array(data), dims: [...output.dims] };
+            }
             successfulInferences += 1;
             return result;
         } finally {

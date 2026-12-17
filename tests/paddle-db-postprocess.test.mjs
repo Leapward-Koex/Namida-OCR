@@ -71,6 +71,24 @@ test('retrieves all external and hole contours in OpenCV RETR_LIST order on 50 s
     }
 });
 
+test('DB limits contours in reverse discovery order before rejecting tiny regions', () => {
+    const width = 48, height = 160;
+    const map = new Float32Array(width * height);
+    for (let row = 0; row < 7; row += 1) {
+        for (let y = row * 20 + 7; y < row * 20 + 17; y += 1) {
+            map.fill(.9, y * width + 10, y * width + 31);
+        }
+    }
+    // The last pixel is an eighth contour. It consumes the first candidate
+    // but is too small to produce a detection.
+    map[map.length - 1] = 1;
+    for (let maxCandidates = 0; maxCandidates <= 9; maxCandidates += 1) {
+        const boxes = geometry.postProcessDb(map, width, height, width, height, { maxCandidates });
+        assert.deepEqual(Array.from(boxes, box => box.points[0].y),
+            [123, 103, 83, 63, 43, 23, 3].slice(0, Math.max(0, maxCandidates - 1)), `limit ${maxCandidates}`);
+    }
+});
+
 test('polygon scores use OpenCV LINE_8 edge filling including half-slope pixels', () => {
     for (const [index, fixture] of reference.polygons.entries()) {
         const actual = geometry.fillIntegerPolygon(pointObjects(fixture.points), fixture.width, fixture.height);
@@ -95,6 +113,20 @@ test('DB detections match OpenCV/Pyclipper geometry and polygon scores', () => {
             assert.ok(Math.abs(detection.score - expected.score) < 1e-7, `${fixture.name} score ${detection.score} vs ${expected.score}`);
         }
     }
+});
+
+test('tiny detections undo the padded resize, clip at the snip edges and discard padding-only regions', () => {
+    const map = new Float32Array(32 * 32);
+    for (let y = 4; y <= 19; y += 1) map.fill(.99, y * 32 + 4, y * 32 + 20);
+    const detect = (width, height) => geometry.postProcessDb(map, 32, 32, width, height, {
+        paddedSource: { width: Math.max(width, 32), height: Math.max(height, 32) },
+        unclipRatio: 0,
+    });
+    assert.deepEqual(pointPairs(detect(16, 16)[0].points), [[4, 4], [16, 4], [16, 16], [4, 16]]);
+    // A 40×14 crop became 40×32 before the detector's 32×32 stride resize.
+    assert.deepEqual(pointPairs(detect(40, 14)[0].points), [[5, 4], [24, 4], [24, 14], [5, 14]]);
+    assert.equal(detect(3, 16).length, 0);
+    assert.equal(detect(16, 3).length, 0);
 });
 
 test('source-coordinate rounding drops collapsed crops without filtering usable small text', () => {
@@ -124,11 +156,23 @@ test('invalid maps/configuration fail before contour processing', () => {
     assert.throws(() => run([0, 0, 0, 0], 2, 2, { threshold: -1 }), /between 0 and 1/);
     assert.throws(() => run([0, 0, 0, 0], 2, 2, { maxCandidates: 1.5 }), /nonnegative integer/);
     assert.throws(() => run([0, 0, 0, 0], 2, 2, { unclipRatio: Infinity }), /finite and nonnegative/);
+    assert.throws(() => run([0, 0, 0, 0], 2, 2, { paddedSource: { width: 1, height: 32 } }), /covering/);
     assert.equal(run([0, 0, 0, 0]).length, 0);
 });
 
 const crops = loadModule('PaddleCropGeometry');
 const sourceImage = { ...reference.cropImage, data: new Uint8ClampedArray(reference.cropImage.data) };
+test('integer samples copy exact RGBA channels with border replication and CCW rotation', () => {
+    const a = [0, 255, 0, 1], b = [255, 0, 255, 0], c = [11, 22, 33, 44], d = [55, 66, 77, 88];
+    const image = { width: 2, height: 2, data: new Uint8Array([...a, ...b, ...c, ...d]) };
+    const wide = crops.warpTextQuad(image, pointObjects([[-1, 0], [3, 0], [3, 2], [-1, 2]]));
+    assert.equal(wide.rotated, false);
+    assert.deepEqual([...wide.data], [a, a, b, b, c, c, d, d].flat());
+    const tall = crops.warpTextQuad(image, pointObjects([[0, -1], [2, -1], [2, 3], [0, 3]]));
+    assert.equal(tall.rotated, true);
+    assert.deepEqual([...tall.data], [b, b, d, d, a, a, c, c].flat());
+});
+
 test('cubic perspective crops match OpenCV BORDER_REPLICATE and CCW rotation', () => {
     for (const fixture of reference.crops) {
         const actual = crops.warpTextQuad(sourceImage, pointObjects(fixture.quad));
