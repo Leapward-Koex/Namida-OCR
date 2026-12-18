@@ -16,6 +16,8 @@ export interface PaddleModelInput {
 
 export interface PaddleModelOutput extends PaddleModelInput {
     type: 'float32';
+    /** Present on reduced recognition outputs, with [1, T, 2] index/probability pairs. */
+    ctcClasses?: number;
 }
 
 export interface PaddleWorkerModel {

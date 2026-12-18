@@ -7,6 +7,10 @@ import ts from 'typescript';
 const compiled = ts.transpileModule(readFileSync(new URL('../src/paddle-worker/worker.ts', import.meta.url), 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText;
+const contract = {};
+vm.runInNewContext(ts.transpileModule(readFileSync(new URL('../src/background/ocr/PaddleOnnxModelContract.ts', import.meta.url), 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+}).outputText, { exports: contract, Float32Array });
 
 function deferred() {
     let resolve, reject;
@@ -38,7 +42,7 @@ function session(overrides = {}) {
 
 function harness({
     gpu = true, adapter = { info: { vendor: 'example', architecture: 'test', isFallbackAdapter: false } },
-    origin = 'chrome-extension://local', online = true,
+    origin = 'chrome-extension://local', online = true, warmPipelines,
 } = {}) {
     const posted = [], creations = [], fetched = [], inputs = [], createPlans = [], fetchPlans = [], xhrRequests = [], xhrPlans = [];
     const lost = deferred();
@@ -72,6 +76,10 @@ function harness({
     };
     const context = vm.createContext({
         exports: {}, URL, Float32Array, Uint8Array, ArrayBuffer, Error,
+        require(name) {
+            assert.equal(name, '../background/ocr/PaddleOnnxModelContract');
+            return contract;
+        },
         XMLHttpRequest: class {
             status = 200;
             response = new Uint8Array([4, 5, 6]).buffer;
@@ -83,7 +91,7 @@ function harness({
         },
     });
     vm.runInContext(compiled, context);
-    context.exports.installPaddleWorker(scope, ort);
+    context.exports.installPaddleWorker(scope, ort, warmPipelines);
     function send(request) {
         const id = ++requestId;
         scope.onmessage({ data: { ...request, id } });
@@ -144,7 +152,7 @@ test('model fetch failures in Chromium or online Firefox keep their original err
     }
 });
 
-test('configures extension-local JSEP assets and one WASM thread without touching WebGPU', async () => {
+test('Chromium configures extension-local JSEP assets and one WASM thread without touching WebGPU', async () => {
     const h = harness();
     const id = h.initialize();
     await flush();
@@ -156,6 +164,71 @@ test('configures extension-local JSEP assets and one WASM thread without touchin
     assert.equal(h.ort.env.wasm.wasmPaths.wasm, 'chrome-extension://local/libs/onnxruntime/ort-wasm-simd-threaded.jsep.wasm');
     assert.equal(h.adapterRequests, 0);
     assert.equal(h.creations.length, 0);
+});
+
+const firefoxModels = [
+    { key: 'detector', path: 'detection/model.onnx' },
+    { key: 'recognizer', path: 'recognition/model.onnx' },
+];
+
+for (const provider of ['wasm', 'webgpu']) {
+    test(`Firefox ${provider} overlaps offline reads but serializes ORT startup and reuses both sessions`, async () => {
+        const h = harness({ origin: 'moz-extension://local', online: false });
+        const detector = deferred();
+        h.fetchPlans.push(...firefoxModels.map(() => () => { throw new TypeError('Offline'); }));
+        h.createPlans.push(() => detector.promise);
+        const init = h.initialize(provider, firefoxModels);
+        const repeat = h.initialize(provider, firefoxModels);
+        await flush();
+        const prefix = 'moz-extension://local/libs/onnxruntime/ort-wasm-simd-threaded' + (provider === 'webgpu' ? '.jsep' : '');
+        assert.equal(h.ort.env.wasm.wasmPaths.mjs, prefix + '.mjs');
+        assert.equal(h.ort.env.wasm.wasmPaths.wasm, prefix + '.wasm');
+        assert.equal(h.adapterRequests, provider === 'webgpu' ? 1 : 0);
+        assert.deepEqual(h.xhrRequests, firefoxModels.map(m => 'moz-extension://local/libs/paddleocr/' + m.path));
+        assert.equal(h.creations.length, 1);
+        assert.equal(h.posted.length, 0);
+        detector.resolve(session());
+        await flush();
+        for (const id of [init, repeat]) assert.deepEqual(h.response(id).diagnostics.sessionKeys, ['detector', 'recognizer']);
+        assert.equal(h.creations.length, 2);
+        assert.equal(h.fetched.length, 2);
+    });
+}
+
+test('an early Firefox recognizer read failure drains detector creation before retrying only the missing session', async () => {
+    const h = harness({ origin: 'moz-extension://local' });
+    const detector = deferred();
+    h.createPlans.push(() => detector.promise);
+    h.fetchPlans.push(() => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(2) }),
+        () => { throw new TypeError('unreadable recognizer'); });
+    const init = h.initialize('wasm', firefoxModels);
+    const retry = h.initialize('wasm', firefoxModels);
+    await flush();
+    assert.equal(h.posted.length, 0);
+    assert.equal(h.fetched.length, 2);
+    detector.resolve(session());
+    await flush();
+    assert.equal(h.response(init).error.kind, 'model');
+    assert.match(h.response(init).error.message, /unreadable recognizer/);
+    assert.deepEqual(h.response(retry).diagnostics.sessionKeys, ['detector', 'recognizer']);
+    assert.equal(h.fetched.length, 3);
+    assert.equal(h.fetched[2], h.fetched[1]);
+    assert.equal(h.creations.length, 2);
+});
+
+test('a failed Firefox detector prevents recognizer creation and a second path must still be local', async () => {
+    const h = harness({ origin: 'moz-extension://local' });
+    h.createPlans.push(() => { throw new Error('invalid protobuf'); });
+    const failed = h.initialize('webgpu', firefoxModels);
+    await flush();
+    assert.equal(h.response(failed).error.kind, 'model');
+    assert.match(h.response(failed).error.message, /detector/);
+    assert.equal(h.creations.length, 1);
+    const remote = h.initialize('webgpu', [firefoxModels[0], { key: 'recognizer', path: 'https://cdn.invalid/model.onnx' }]);
+    await flush();
+    assert.equal(h.response(remote).error.kind, 'input');
+    assert.equal(h.fetched.length, 3);
+    assert.ok(h.fetched.every(url => url.startsWith('moz-extension://local/libs/paddleocr/')));
 });
 
 test('repeated matching initialization adds cached models and rejects contradictory providers', async () => {
@@ -173,6 +246,83 @@ test('repeated matching initialization adds cached models and rejects contradict
     assert.equal(h.creations[0].options.executionProviders[0].name, 'webgpu');
     assert.equal(h.ort.env.webgpu.adapter.info.vendor, 'example');
     assert.equal(h.response(changed).error.kind, 'input');
+});
+
+test('pipeline warmup runs once on the actual device before inference with or without preload', async () => {
+    const models = [{ key: 'detector', path: 'detection/model.onnx' }, { key: 'recognizer', path: 'recognition/model.onnx' }];
+    for (const preload of [true, false]) {
+        const gate = deferred();
+        const calls = [];
+        const h = harness({ warmPipelines: async (device, url) => {
+            calls.push([device, url, h.creations.length]);
+            await gate.promise;
+        } });
+        const init = h.initialize('webgpu', preload ? models : models.slice(0, 1));
+        const run = h.run();
+        const repeat = h.initialize('webgpu', models);
+        await flush();
+        assert.deepEqual(calls, [[h.device, 'chrome-extension://local/libs/paddleocr/webgpu-programs.json', 1]]);
+        assert.equal(h.fetched.length, preload ? 2 : 1);
+        assert.equal(h.creations.length, 1);
+        assert.equal(h.inputs.length, 0);
+        gate.resolve();
+        await flush();
+        assert.equal(h.response(init).diagnostics.successfulInferences, 0);
+        assert.equal(h.response(run).type, 'result');
+        assert.equal(h.response(repeat).diagnostics.successfulInferences, 1);
+        assert.equal(calls.length, 1);
+        assert.equal(h.creations.length, 2);
+    }
+});
+
+test('CPU initialization skips optional GPU pipeline preparation', async () => {
+    const h = harness({ warmPipelines: async () => assert.fail('unexpected CPU warmup') });
+    const init = h.initialize('wasm', [{ key: 'detector', path: 'detection/model.onnx' }]);
+    await flush();
+    assert.equal(h.response(init).type, 'initialized');
+});
+
+test('an unreadable recognizer drains compilation before servicing the next command', async () => {
+    const gate = deferred();
+    const h = harness({ warmPipelines: () => gate.promise });
+    h.fetchPlans.push(async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(2) }),
+        async () => ({ ok: false, status: 404 }));
+    const init = h.initialize('webgpu', [
+        { key: 'detector', path: 'detection/model.onnx' }, { key: 'recognizer', path: 'recognition/model.onnx' },
+    ]);
+    const run = h.run();
+    await flush();
+    assert.equal(h.fetched.length, 2);
+    assert.equal(h.posted.length, 0);
+    assert.equal(h.inputs.length, 0);
+    gate.resolve();
+    await flush();
+    assert.equal(h.response(init).error.kind, 'model');
+    assert.equal(h.response(run).type, 'result');
+    assert.equal(h.creations.length, 1);
+});
+
+test('optional compilation failure preserves the detector unless its device was lost', async () => {
+    for (const loseDevice of [false, true]) {
+        const h = harness({ warmPipelines: async () => {
+            if (loseDevice) h.lost.resolve({ reason: 'destroyed' });
+            throw new Error('pipeline rejected');
+        } });
+        const detector = session();
+        h.createPlans.push(() => detector);
+        const init = h.initialize('webgpu', [{ key: 'detector', path: 'detection/model.onnx' }]);
+        const run = h.run();
+        await flush();
+        if (loseDevice) {
+            assert.equal(h.response(init).error.kind, 'device-lost');
+            assert.equal(h.response(run).error.kind, 'device-lost');
+            assert.equal(h.posted.filter(r => r.message.type === 'fatal').length, 1);
+        } else {
+            assert.equal(h.response(init).type, 'initialized');
+            assert.equal(h.response(run).type, 'result');
+            assert.equal(detector.releases, 0);
+        }
+    }
 });
 
 test('both models use full graph optimizations and the default provider layout in every browser', async () => {
@@ -241,6 +391,27 @@ test('accepts full extension-local model URLs and copies output before disposing
     assert.deepEqual([...first.data], [0, 0]);
     assert.equal(h.posted.find(item => item.message.id === id).transfers, 1);
     assert.equal(result.diagnostics.successfulInferences, 1);
+});
+
+test('recognizer transfers independent CTC pairs and rejects malformed softmax results even on GPU', async () => {
+    const h = harness();
+    const first = tensor(new Float32Array([0, 1, 0, 0.25, 0, 0.75]), [1, 2, 3]);
+    const bad = tensor(new Float32Array([1, NaN, 0]), [1, 1, 3]);
+    const outputs = [first, bad];
+    h.createPlans.push(() => session({ async run() { return { output: outputs.shift() }; } }));
+    h.initialize('webgpu');
+    const options = { key: 'recognizer', modelPath: 'recognition/model.onnx' };
+    const id = h.run(options), failed = h.run(options);
+    await flush();
+    const result = h.response(id);
+    assert.deepEqual(result.output.dims, [1, 2, 2]);
+    assert.equal(result.output.ctcClasses, 3);
+    assert.deepEqual([...result.output.data], [1, 1, 2, 0.75]);
+    assert.equal(h.posted.find(item => item.message.id === id).transfers, 1);
+    assert.equal(h.response(failed).error.kind, 'model');
+    assert.equal(h.response(failed).diagnostics.successfulInferences, 1);
+    assert.equal(first.disposals, 1);
+    assert.equal(bad.disposals, 1);
 });
 
 test('serializes commands through actual inference settlement and does not dispose in-flight input', async () => {
@@ -316,6 +487,54 @@ test('run failure preserves input/provider distinction and releases inputs befor
     assert.equal(h.response(valid).type, 'result');
     assert.equal(h.response(valid).diagnostics.successfulInferences, 1);
     assert.ok(h.inputs.every(value => value.disposals === 1));
+});
+
+test('GPU errors reported after a successful ORT run discard its output and preserve tensor cleanup', async () => {
+    for (const filter of ['validation', 'out-of-memory', 'internal']) {
+        const h = harness();
+        const scopes = [];
+        const pending = deferred();
+        h.device.pushErrorScope = name => scopes.push(name);
+        h.device.popErrorScope = async () => scopes.pop() === filter ? pending.promise : null;
+        const output = tensor();
+        h.createPlans.push(() => session({ async run() { return { output }; } }));
+        h.initialize('webgpu');
+        const id = h.run();
+        await flush();
+        assert.equal(h.posted.some(item => item.message.id === id), false, 'wait for GPU errors before publishing output');
+        pending.resolve({ message: 'invalid GPU result' });
+        await flush();
+        const reply = h.response(id);
+        assert.equal(reply.error.kind, 'provider');
+        assert.match(reply.error.message, new RegExp(filter));
+        assert.match(reply.error.message, /invalid GPU result/);
+        assert.equal(reply.diagnostics.successfulInferences, 0);
+        assert.equal(output.disposals, 1);
+        assert.equal(h.inputs[0].disposals, 1);
+        assert.deepEqual(scopes, []);
+    }
+});
+
+test('GPU error scopes balance across rejected runs and stay off the WASM path', async () => {
+    for (const provider of ['webgpu', 'wasm']) {
+        const h = harness();
+        let depth = 0;
+        h.device.pushErrorScope = () => { depth++; };
+        h.device.popErrorScope = async () => { depth--; return null; };
+        const depths = [];
+        h.createPlans.push(() => session({ async run() {
+            depths.push(depth);
+            if (depths.length === 1) throw new Error('Invalid dimensions for input: x');
+            return { output: tensor() };
+        } }));
+        h.initialize(provider);
+        const invalid = h.run(), valid = h.run();
+        await flush();
+        assert.equal(h.response(invalid).error.kind, 'input');
+        assert.equal(h.response(valid).type, 'result');
+        assert.deepEqual(depths, provider === 'webgpu' ? [3, 3] : [0, 0]);
+        assert.equal(depth, 0);
+    }
 });
 
 test('WASM engine startup failures remain provider errors rather than model corruption reports', async () => {

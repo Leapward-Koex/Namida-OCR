@@ -4,9 +4,9 @@ import { PSM } from 'tesseract.js';
 import type { OcrBackend } from './OcrBackend';
 import { PaddleOnnxRuntime } from './PaddleOnnxRuntime';
 import { PaddleFirefoxRuntime } from './PaddleFirefoxRuntime';
-import { assertDetectionTensor, assertRecognitionTensor } from './PaddleOnnxModelContract';
+import { assertDetectionTensor, assertCtcOutput } from './PaddleOnnxModelContract';
 import {
-    prepareDetectorInput, prepareRecognizerInput, decodeCtcProbabilities,
+    prepareDetectorInput, prepareRecognizerInput, decodeCtcWinners,
     type PaddleModelManifest, type CtcResult, type PreparedModelInput, type RgbaImage,
 } from './PaddleModelPipeline';
 import { postProcessDb, type DbBox } from './PaddleDbPostProcess';
@@ -187,6 +187,7 @@ export class PaddleOnnxOcrBackend implements OcrBackend {
             assertDetectionTensor(output);
             return postProcessDb(output.data as Float32Array, output.dims[3], output.dims[2],
                 input.sourceWidth, input.sourceHeight, {
+                    paddedSource: input.paddedSource,
                     threshold: manifest.detector.threshold,
                     boxThreshold: manifest.detector.box_score_threshold,
                     unclipRatio: manifest.detector.unclip_ratio,
@@ -197,8 +198,8 @@ export class PaddleOnnxOcrBackend implements OcrBackend {
 
     private recognizeLine(input: PreparedModelInput, manifest: PaddleModelManifest, dictionary: string[]): Promise<CtcResult> {
         return this.runModel('recognizer', manifest.recognizer.model_path, input, output => {
-            assertRecognitionTensor(output, dictionary);
-            return decodeCtcProbabilities(output.data as Float32Array, output.dims[1], dictionary);
+            assertCtcOutput(output, dictionary.length + 1);
+            return decodeCtcWinners(output.data, dictionary);
         });
     }
 

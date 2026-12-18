@@ -83,7 +83,7 @@ function harness({ origin = 'chrome-extension://local', disableWasmFallback = fa
         indices.forEach((selected, timestep) => {
             for (let index = 0; index < classes; index += 1) data[timestep * classes + index] = index === selected ? confidence : (1 - confidence) / (classes - 1);
         });
-        return h.output([1, indices.length, classes], data);
+        return contracts.compactCtcOutput(h.output([1, indices.length, classes], data));
     };
 
     class FakeRuntime {
@@ -197,6 +197,17 @@ test('runs one detector and one recognizer per detected line using real BGR/CTC 
     assert.equal(h.inputs[1].data[96], 0, 'recognition padding must be normalized zero');
     assert.ok(!h.events.includes('encode'), 'debug image encoding is optional');
     assert.ok(h.fetches.every(url => url.startsWith('chrome-extension://local/libs/paddleocr/')));
+});
+
+test('detector passes padded and original bounds separately for tiny snips', async () => {
+    const h = harness();
+    h.image = pixels(40, 14);
+    h.detections = [box(5, 4, 19, 10)];
+    await h.backend.recognize('data:image/png;base64,tiny', PSM.AUTO);
+    const [, , , width, height, options] = h.geometryCalls[0];
+    assert.deepEqual([width, height], [40, 14]);
+    assert.deepEqual(plain(options.paddedSource), { width: 40, height: 32 });
+    assert.equal(h.cropCalls[0].image, h.image);
 });
 
 test('an ordinary blank crop returns empty text after one detector pass', async () => {

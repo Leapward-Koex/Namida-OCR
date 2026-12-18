@@ -15,6 +15,7 @@ export type DbPostProcessOptions = {
     boxThreshold?: number;
     unclipRatio?: number;
     maxCandidates?: number;
+    paddedSource?: { width: number; height: number };
 };
 export type DbOptions = DbPostProcessOptions;
 export type DbRectangle = { points: DbQuad; shortSide: number };
@@ -37,22 +38,40 @@ export function postProcessDb(
         if (!Number.isSafeInteger(value) || value <= 0) throw new Error(`${name} must be a positive integer.`);
     }
     if (probabilities.length !== mapWidth * mapHeight) throw new Error('Probability map size does not match its dimensions.');
+    // Undo the resize in padded coordinates, then clip to the actual snip.
+    // Mapping a 32×32 padded detector plane directly to a 16×16 snip halves
+    // both coordinates, cropping the top-left quarter of the original glyph.
+    const projectionWidth = options.paddedSource?.width ?? imageWidth;
+    const projectionHeight = options.paddedSource?.height ?? imageHeight;
+    if (!Number.isSafeInteger(projectionWidth) || projectionWidth < imageWidth
+        || !Number.isSafeInteger(projectionHeight) || projectionHeight < imageHeight) {
+        throw new Error('Padded source dimensions must be integers covering the source image.');
+    }
     const { threshold = 0.3, boxThreshold = 0.6, unclipRatio = 1.4, maxCandidates = 1000 } = options;
     for (const [name, value] of Object.entries({ threshold, boxThreshold })) {
         if (!Number.isFinite(value) || value < 0 || value > 1) throw new Error(`${name} must be between 0 and 1.`);
     }
     if (!Number.isFinite(unclipRatio) || unclipRatio < 0) throw new Error('unclipRatio must be finite and nonnegative.');
     if (!Number.isSafeInteger(maxCandidates) || maxCandidates < 0) throw new Error('maxCandidates must be a nonnegative integer.');
-    const bitmap = new Uint8Array(probabilities.length);
-    for (let index = 0; index < probabilities.length; index += 1) {
-        const value = probabilities[index];
-        if (!Number.isFinite(value) || value < 0 || value > 1) throw new Error(`Invalid probability at index ${index}.`);
-        bitmap[index] = value > threshold ? 1 : 0;
+    // Threshold directly into the zero-bordered image used for tracing.
+    const stride = mapWidth + 2;
+    const image = new Int8Array(stride * (mapHeight + 2));
+    let index = 0, hasForeground = false;
+    for (let y = 1; y <= mapHeight; y += 1) {
+        const row = y * stride + 1;
+        for (let x = 0; x < mapWidth; x += 1, index += 1) {
+            const value = probabilities[index];
+            if (!Number.isFinite(value) || value < 0 || value > 1) throw new Error(`Invalid probability at index ${index}.`);
+            if (value > threshold) {
+                image[row + x] = 1;
+                hasForeground = true;
+            }
+        }
     }
-    if (!maxCandidates) return [];
-    const contours = findDbContours(bitmap, mapWidth, mapHeight);
+    if (!maxCandidates || !hasForeground) return [];
+    const contours = traceDbContours(image, mapWidth, mapHeight, maxCandidates);
     const detections: DbDetection[] = [];
-    for (const contour of contours.slice(0, maxCandidates)) {
+    for (const contour of contours) {
         const rectangle = minimumAreaRectangle(contour);
         if (!rectangle || rectangle.shortSide < 3) continue;
         const score = scoreDbQuad(probabilities, mapWidth, mapHeight, rectangle.points);
@@ -61,8 +80,8 @@ export function postProcessDb(
         const box = minimumAreaRectangle(expanded);
         if (!box || box.shortSide < 5) continue;
         const points = box.points.map(({ x, y }) => ({
-            x: Math.max(0, Math.min(imageWidth, roundToEven(x * imageWidth / mapWidth))),
-            y: Math.max(0, Math.min(imageHeight, roundToEven(y * imageHeight / mapHeight))),
+            x: Math.max(0, Math.min(imageWidth, roundToEven(x * projectionWidth / mapWidth))),
+            y: Math.max(0, Math.min(imageHeight, roundToEven(y * projectionHeight / mapHeight))),
         })) as DbQuad;
         // DB's size checks are in probability-map pixels. Scaling/rounding to
         // a tiny source can still collapse a valid box to a point or line.
@@ -94,10 +113,16 @@ export function findDbContours(bitmap: ArrayLike<number>, width: number, height:
     for (let y = 0; y < height; y += 1) {
         for (let x = 0; x < width; x += 1) image[(y + 1) * stride + x + 1] = bitmap[y * width + x] ? 1 : 0;
     }
+    return traceDbContours(image, width, height, Infinity);
+}
+
+function traceDbContours(image: Int8Array, width: number, height: number, maxCandidates: number): DbPoint[][] {
+    const stride = width + 2;
     const directions = [1, 1 - stride, -stride, -1 - stride, -1, stride - 1, stride, stride + 1];
     const dx = [1, 1, 0, -1, -1, -1, 0, 1];
     const dy = [0, -1, -1, -1, 0, 1, 1, 1];
     const contours: DbPoint[][] = [];
+    let nextContour = 0;
     for (let y = 1; y <= height; y += 1) {
         let previous = 0;
         for (let x = 1; x <= width + 1; x += 1) {
@@ -144,14 +169,18 @@ export function findDbContours(bitmap: ArrayLike<number>, width: number, height:
                         direction = (direction + 4) & 7;
                     } while (true);
                 }
-                contours.push(points);
+                // RETR_LIST puts later discoveries first. Retain just the last
+                // maxCandidates contours, including holes and tiny contours.
+                contours[nextContour++] = points;
+                if (nextContour === maxCandidates) nextContour = 0;
                 pixel = image[index];
             }
             previous = pixel;
         }
     }
-    // RETR_LIST returns later-discovered contours first; the candidate cap must
-    // be applied to this order rather than to raster-order connected components.
+    if (nextContour && nextContour < contours.length) {
+        return contours.slice(nextContour).concat(contours.slice(0, nextContour)).reverse();
+    }
     return contours.reverse();
 }
 

@@ -1,3 +1,5 @@
+import type { PaddleModelOutput } from './PaddleWorkerProtocol';
+
 type TensorData = { type: string; dims: readonly number[]; readonly data: unknown };
 type Float32TensorData = TensorData & { type: 'float32'; readonly data: Float32Array };
 
@@ -9,22 +11,53 @@ export function assertDetectionTensor(tensor: TensorData | undefined): asserts t
     }
 }
 
-/** CTC class zero is blank; every other output class must have a dictionary entry. */
-export function assertRecognitionTensor(
-    tensor: TensorData | undefined,
-    dictionary: readonly string[],
-): asserts tensor is Float32TensorData {
-    assertRecognitionClassCount(tensor, dictionary.length + 1);
+/** Run in the worker while ORT still owns the full softmax tensor. Greedy CTC
+ * needs just the first maximum and its probability at each timestep. */
+export function compactCtcOutput(tensor: TensorData | undefined): PaddleModelOutput {
+    assertFloat32Tensor(tensor, 'recognizer', 3);
+    const [batch, steps, classes] = tensor.dims;
+    // Float32 represents all class indices exactly up to this bound.
+    if (batch !== 1 || classes < 2 || classes > 2 ** 24) {
+        throw contractError('recognizer', `expected shape [1, T, classes] with a blank and vocabulary, received [${tensor.dims}]`);
+    }
+    const pairs = new Float32Array(2 * steps);
+    const probabilities = tensor.data;
+    for (let step = 0; step < steps; step++) {
+        const offset = step * classes;
+        let best = 0;
+        let confidence = -Infinity;
+        for (let index = 0; index < classes; index++) {
+            const probability = probabilities[offset + index];
+            if (!(probability >= -1e-6 && probability <= 1 + 1e-6)) {
+                throw contractError('recognizer', 'CTC output must contain probabilities, not logits or non-finite values');
+            }
+            if (probability > confidence) {
+                best = index;
+                confidence = probability;
+            }
+        }
+        pairs[step * 2] = best;
+        pairs[step * 2 + 1] = confidence;
+    }
+    return { type: 'float32', dims: [1, steps, 2], ctcClasses: classes, data: pairs };
 }
 
-export function assertRecognitionClassCount(tensor: TensorData | undefined, expectedClasses: number): asserts tensor is Float32TensorData {
-    assertFloat32Tensor(tensor, 'recognizer', 3);
-    if (tensor.dims[0] !== 1 || tensor.dims[2] !== expectedClasses) {
+/** Verify the original vocabulary size even if the absent class never won. */
+export function assertCtcOutput(output: PaddleModelOutput, expectedClasses: number): void {
+    assertFloat32Tensor(output, 'recognizer', 3);
+    if (output.dims[0] !== 1 || output.dims[2] !== 2 || output.ctcClasses !== expectedClasses) {
         throw contractError(
             'recognizer',
-            `expected shape [1, T, ${expectedClasses}] (${expectedClasses - 1} dictionary entries plus CTC blank), `
-                + `received [${tensor.dims.join(', ')}]`,
+            `expected [1, T, 2] pairs from ${expectedClasses - 1} dictionary entries plus CTC blank, `
+                + `received [${output.dims}] from ${output.ctcClasses} classes`,
         );
+    }
+    for (let i = 0; i < output.data.length; i += 2) {
+        const index = output.data[i], confidence = output.data[i + 1];
+        if (!Number.isInteger(index) || index < 0 || index >= expectedClasses
+            || !(confidence >= -1e-6 && confidence <= 1 + 1e-6)) {
+            throw contractError('recognizer', 'invalid CTC class or probability');
+        }
     }
 }
 

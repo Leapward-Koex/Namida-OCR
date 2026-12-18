@@ -10,7 +10,17 @@ const compiled = ts.transpileModule(source, {
 }).outputText;
 const context = vm.createContext({ exports: {}, Float32Array, Uint8ClampedArray, Uint8Array });
 vm.runInContext(compiled, context);
-const { prepareDetectorInput, prepareRecognizerInput, decodeCtcProbabilities, resizeBilinearRgba } = context.exports;
+const { prepareDetectorInput, prepareRecognizerInput, decodeCtcWinners, resizeBilinearRgba } = context.exports;
+const contract = {};
+vm.runInNewContext(ts.transpileModule(readFileSync(new URL('../src/background/ocr/PaddleOnnxModelContract.ts', import.meta.url), 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+}).outputText, { exports: contract, Float32Array });
+
+function decodeCtcProbabilities(data, steps, dictionary) {
+    const output = contract.compactCtcOutput({ type: 'float32', data, dims: [1, steps, dictionary.length + 1] });
+    contract.assertCtcOutput(output, dictionary.length + 1);
+    return decodeCtcWinners(output.data, dictionary);
+}
 
 function image(width, height, rgb = [255, 255, 255]) {
     const data = new Uint8ClampedArray(width * height * 4);
@@ -90,6 +100,8 @@ test('tiny detector images get reference black bottom/right padding', () => {
     assert.equal(tiny.width, 32);
     assert.equal(tiny.height, 32);
     assert.equal(tiny.sourceWidth, 10);
+    assert.deepEqual({ ...tiny.paddedSource }, { width: 32, height: 32 });
+    assert.equal(prepareDetectorInput(image(16, 48), detectorOptions).paddedSource, undefined);
     close(tiny.data[0], (1 - 0.485) / 0.229);
     close(tiny.data[31], -0.485 / 0.229);
 });
@@ -111,6 +123,23 @@ test('linear resizing agrees with independent OpenCV reference pixels within uin
 test('transparent pixels composite onto white before interpolation', () => {
     const result = resizeBilinearRgba({ width: 1, height: 1, data: Uint8ClampedArray.from([0, 0, 0, 0]) }, 1, 1);
     assert.deepEqual(Array.from(result.data), [255, 255, 255, 255]);
+    const mixed = resizeBilinearRgba({
+        width: 2, height: 1, data: Uint8Array.from([255, 0, 0, 255, 0, 0, 255, 128]),
+    }, 3, 1);
+    assert.deepEqual([...mixed.data], [255, 0, 0, 255, 191, 64, 128, 255, 127, 127, 255, 255]);
+});
+
+test('BGR normalization preserves every byte value and configured channel statistics exactly', () => {
+    const source = image(256, 32);
+    for (let x = 0; x < 256; x++) source.data.set([x, 255 - x, x ^ 85, 255], x * 4);
+    const { data } = prepareDetectorInput(source, detectorOptions);
+    for (let x = 0; x < 256; x++) {
+        for (let channel = 0; channel < 3; channel++) {
+            const byte = source.data[x * 4 + 2 - channel];
+            const expected = (byte / 255 - detectorOptions.mean[channel]) / detectorOptions.std[channel];
+            assert.equal(data[channel * 256 * 32 + x], Math.fround(expected));
+        }
+    }
 });
 
 test('CTC collapses adjacent repeats, resets at blank, and averages only emitted probabilities including space', () => {
@@ -149,5 +178,5 @@ test('invalid image dimensions, model geometry and non-probability output fail e
     assert.throws(() => prepareRecognizerInput(image(10, 10), { image_height: 48, base_image_width: 320, max_image_width: 100 }), /base width/);
     assert.throws(() => decodeCtcProbabilities(Float32Array.from([1, 2]), 1, ['a']), /probabilities/);
     assert.throws(() => decodeCtcProbabilities(Float32Array.from([0.3, NaN]), 1, ['a']), /probabilities/);
-    assert.throws(() => decodeCtcProbabilities(Float32Array.from([0.3]), 1, ['a']), /dimensions/);
+    assert.throws(() => decodeCtcProbabilities(Float32Array.from([0.3]), 1, ['a']), /shape requires/);
 });

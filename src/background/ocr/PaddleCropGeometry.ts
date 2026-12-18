@@ -22,8 +22,9 @@ export function rectifyTextLine(image: RgbaImage, quad: DbQuad): RectifiedTextLi
 /** Direct quadrilateral warp, also exported for reference tests and geometry use. */
 export function warpTextQuad(image: RgbaImage, quad: DbQuad): RectifiedTextLine {
     validateQuad(quad);
-    if (!Number.isSafeInteger(image.width) || image.width <= 0 || !Number.isSafeInteger(image.height) || image.height <= 0
-        || image.data.length !== image.width * image.height * 4) throw new Error('Invalid RGBA source image for PaddleOCR crop.');
+    const { width: sourceWidth, height: sourceHeight, data: pixels } = image;
+    if (!Number.isSafeInteger(sourceWidth) || sourceWidth <= 0 || !Number.isSafeInteger(sourceHeight) || sourceHeight <= 0
+        || pixels.length !== sourceWidth * sourceHeight * 4) throw new Error('Invalid RGBA source image for PaddleOCR crop.');
     const points = quad.map(({ x, y }) => ({ x: Math.fround(x), y: Math.fround(y) })) as DbQuad;
     const width = Math.trunc(Math.max(edgeLength(points[0], points[1]), edgeLength(points[2], points[3])));
     const height = Math.trunc(Math.max(edgeLength(points[0], points[3]), edgeLength(points[1], points[2])));
@@ -33,6 +34,7 @@ export function warpTextQuad(image: RgbaImage, quad: DbQuad): RectifiedTextLine 
     const outputWidth = rotated ? height : width, outputHeight = rotated ? width : height;
     const data = new Uint8ClampedArray(width * height * 4);
     const weights = cubicTable();
+    const columnOffsets = [0, 0, 0, 0];
     for (let y = 0; y < height; y += 1) {
         for (let x = 0; x < width; x += 1) {
             const denominator = transform[6] * x + transform[7] * y + transform[8];
@@ -42,17 +44,30 @@ export function warpTextQuad(image: RgbaImage, quad: DbQuad): RectifiedTextLine 
             const sx = Math.floor(sx32 / 32), sy = Math.floor(sy32 / 32);
             const tableStart = ((sy32 & 31) * 32 + (sx32 & 31)) * 16;
             const destination = rotated ? ((width - 1 - x) * height + y) * 4 : (y * width + x) * 4;
+            // At an integer coordinate the center weight is 32767 and the
+            // remaining unit cannot affect a rounded 8-bit channel.
+            if (tableStart === 0) {
+                const source = (Math.max(0, Math.min(sourceHeight - 1, sy)) * sourceWidth
+                    + Math.max(0, Math.min(sourceWidth - 1, sx))) * 4;
+                data[destination] = pixels[source];
+                data[destination + 1] = pixels[source + 1];
+                data[destination + 2] = pixels[source + 2];
+                data[destination + 3] = pixels[source + 3];
+                continue;
+            }
+            for (let kx = 0; kx < 4; kx += 1) {
+                columnOffsets[kx] = Math.max(0, Math.min(sourceWidth - 1, sx + kx - 1)) * 4;
+            }
             let red = 0, green = 0, blue = 0, alpha = 0;
             for (let ky = 0; ky < 4; ky += 1) {
-                const sourceY = Math.max(0, Math.min(image.height - 1, sy + ky - 1));
+                const row = Math.max(0, Math.min(sourceHeight - 1, sy + ky - 1)) * sourceWidth * 4;
                 for (let kx = 0; kx < 4; kx += 1) {
-                    const sourceX = Math.max(0, Math.min(image.width - 1, sx + kx - 1));
-                    const source = (sourceY * image.width + sourceX) * 4;
+                    const source = row + columnOffsets[kx];
                     const weight = weights[tableStart + ky * 4 + kx];
-                    red += image.data[source] * weight;
-                    green += image.data[source + 1] * weight;
-                    blue += image.data[source + 2] * weight;
-                    alpha += image.data[source + 3] * weight;
+                    red += pixels[source] * weight;
+                    green += pixels[source + 1] * weight;
+                    blue += pixels[source + 2] * weight;
+                    alpha += pixels[source + 3] * weight;
                 }
             }
             data[destination] = Math.floor((red + 16384) / 32768);

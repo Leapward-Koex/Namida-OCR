@@ -60,6 +60,8 @@ export interface PreparedModelInput {
     height: number;
     sourceWidth: number;
     sourceHeight: number;
+    /** Size before detector resize when bottom/right padding enlarged the source. */
+    paddedSource?: { width: number; height: number };
     contentWidth: number;
     widthClamped: boolean;
     scaleX: number;
@@ -128,6 +130,7 @@ export function prepareDetectorInput(image: RgbaImage, options: DetectorOptions 
     return {
         data, dims: [1, 3, height, width], width, height,
         sourceWidth: image.width, sourceHeight: image.height,
+        paddedSource: source === image ? undefined : { width: source.width, height: source.height },
         scaleX: width / source.width, scaleY: height / source.height,
         contentWidth: width, widthClamped: false,
     };
@@ -156,34 +159,15 @@ export function prepareRecognizerInput(image: RgbaImage, options: RecognizerOpti
     };
 }
 
-/** Greedy CTC over the graph's already-normalized [T, dictionary.length + 1] output. */
-export function decodeCtcProbabilities(probabilities: Float32Array, steps: number, dictionary: readonly string[]): CtcResult {
-    positiveInteger(steps, 'CTC timesteps');
-    if (dictionary.length === 0 || dictionary.some(token => token.length === 0)) {
-        throw new Error('PaddleOCR CTC dictionary cannot be empty or contain empty tokens');
-    }
-    const classes = dictionary.length + 1;
-    if (!Number.isSafeInteger(steps * classes) || probabilities.length !== steps * classes) {
-        throw new Error('PaddleOCR CTC output does not match its timestep/dictionary dimensions');
-    }
+/** Collapse repeats in validated (class, probability) pairs. The dictionary
+ * was checked when loaded, and class zero is the CTC blank. */
+export function decodeCtcWinners(pairs: Float32Array, dictionary: readonly string[]): CtcResult {
     const tokens: CtcToken[] = [];
     let previous = 0;
-    for (let timestep = 0; timestep < steps; timestep += 1) {
-        const offset = timestep * classes;
-        let best = 0;
-        let confidence = -Infinity;
-        for (let classIndex = 0; classIndex < classes; classIndex += 1) {
-            const probability = probabilities[offset + classIndex];
-            if (!Number.isFinite(probability) || probability < -1e-6 || probability > 1 + 1e-6) {
-                throw new Error('PaddleOCR CTC output must contain probabilities, not logits or non-finite values');
-            }
-            if (probability > confidence) {
-                best = classIndex;
-                confidence = probability;
-            }
-        }
+    for (let offset = 0; offset < pairs.length; offset += 2) {
+        const best = pairs[offset];
         if (best !== 0 && best !== previous) {
-            tokens.push({ text: dictionary[best - 1], classIndex: best, timestep, confidence });
+            tokens.push({ text: dictionary[best - 1], classIndex: best, timestep: offset / 2, confidence: pairs[offset + 1] });
         }
         previous = best;
     }
@@ -203,25 +187,36 @@ export function resizeBilinearRgba(image: RgbaImage, width: number, height: numb
     validateImage(image);
     positiveInteger(width, 'resize width');
     positiveInteger(height, 'resize height');
+    const { width: sourceWidth, height: sourceHeight, data: pixels } = image;
     const data = new Uint8ClampedArray(width * height * 4);
+    // Horizontal offsets and fractions are the same for every row. Keep double
+    // precision through interpolation so rounding stays identical at half bytes.
+    const left = new Uint32Array(width);
+    const right = new Uint32Array(width);
+    const fractions = new Float64Array(width);
+    for (let x = 0; x < width; x++) {
+        const sourceX = Math.max(0, (x + 0.5) * sourceWidth / width - 0.5);
+        const x0 = Math.floor(sourceX);
+        left[x] = x0 * 4;
+        right[x] = Math.min(sourceWidth - 1, x0 + 1) * 4;
+        fractions[x] = sourceX - x0;
+    }
     for (let y = 0; y < height; y += 1) {
-        const sourceY = Math.max(0, (y + 0.5) * image.height / height - 0.5);
-        const y0 = Math.min(image.height - 1, Math.floor(sourceY));
-        const y1 = Math.min(image.height - 1, y0 + 1);
+        const sourceY = Math.max(0, (y + 0.5) * sourceHeight / height - 0.5);
+        const y0 = Math.floor(sourceY);
+        const top = y0 * sourceWidth * 4;
+        const bottom = Math.min(sourceHeight - 1, y0 + 1) * sourceWidth * 4;
         const fy = sourceY - y0;
         for (let x = 0; x < width; x += 1) {
-            const sourceX = Math.max(0, (x + 0.5) * image.width / width - 0.5);
-            const x0 = Math.min(image.width - 1, Math.floor(sourceX));
-            const x1 = Math.min(image.width - 1, x0 + 1);
-            const fx = sourceX - x0;
-            const offsets = [(y0 * image.width + x0) * 4, (y0 * image.width + x1) * 4,
-                (y1 * image.width + x0) * 4, (y1 * image.width + x1) * 4];
+            const fx = fractions[x];
+            const tl = top + left[x], tr = top + right[x];
+            const bl = bottom + left[x], br = bottom + right[x];
             const target = (y * width + x) * 4;
             for (let channel = 0; channel < 3; channel += 1) {
-                const a = opaqueChannel(image.data, offsets[0], channel);
-                const b = opaqueChannel(image.data, offsets[1], channel);
-                const c = opaqueChannel(image.data, offsets[2], channel);
-                const d = opaqueChannel(image.data, offsets[3], channel);
+                const a = opaqueChannel(pixels, tl, channel);
+                const b = opaqueChannel(pixels, tr, channel);
+                const c = opaqueChannel(pixels, bl, channel);
+                const d = opaqueChannel(pixels, br, channel);
                 data[target + channel] = Math.round((a + (b - a) * fx) * (1 - fy) + (c + (d - c) * fx) * fy);
             }
             data[target + 3] = 255;
@@ -232,21 +227,30 @@ export function resizeBilinearRgba(image: RgbaImage, width: number, height: numb
 
 function normalizeBgr(image: RgbaImage, tensorWidth: number, mean: readonly number[], std: readonly number[]): Float32Array {
     const plane = tensorWidth * image.height;
+    // Only 256 possible input values per plane. Precompute the exact float32
+    // results instead of repeating three divisions per pixel for every image.
+    const lookup = new Float32Array(3 * 256);
+    for (let channel = 0; channel < 3; channel++) {
+        for (let value = 0; value < 256; value++) {
+            lookup[channel * 256 + value] = (value / 255 - mean[channel]) / std[channel];
+        }
+    }
     // Float32Array's zeros are normalized padding, never white pixel padding.
     const tensor = new Float32Array(plane * 3);
     for (let y = 0; y < image.height; y += 1) {
         for (let x = 0; x < image.width; x += 1) {
             const source = (y * image.width + x) * 4;
             const target = y * tensorWidth + x;
-            for (let channel = 0; channel < 3; channel += 1) {
-                tensor[channel * plane + target] = (image.data[source + 2 - channel] / 255 - mean[channel]) / std[channel];
-            }
+            tensor[target] = lookup[image.data[source + 2]];
+            tensor[plane + target] = lookup[256 + image.data[source + 1]];
+            tensor[plane * 2 + target] = lookup[512 + image.data[source]];
         }
     }
     return tensor;
 }
 
 function opaqueChannel(data: RgbaImage['data'], offset: number, channel: number): number {
+    if (data[offset + 3] === 255) return data[offset + channel];
     const alpha = data[offset + 3] / 255;
     return data[offset + channel] * alpha + 255 * (1 - alpha);
 }

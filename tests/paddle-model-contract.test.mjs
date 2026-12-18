@@ -14,7 +14,11 @@ const context = vm.createContext({
     require(name) { throw new Error(`Model contracts must not import a runtime dependency: ${name}`); },
 });
 vm.runInContext(compiled, context);
-const { assertDetectionTensor, assertRecognitionTensor } = context.exports;
+const { assertDetectionTensor, compactCtcOutput, assertCtcOutput } = context.exports;
+
+function assertRecognitionTensor(tensor, dictionary) {
+    assertCtcOutput(compactCtcOutput(tensor), dictionary.length + 1);
+}
 
 function tensor(dims, data = new Float32Array(dims.reduce((count, dimension) => count * dimension, 1)), type = 'float32') {
     return { dims, data, type };
@@ -47,7 +51,7 @@ test('rejects incorrect rank, batch size, and detector channel count', () => {
     assert.throws(() => assertDetectionTensor(tensor([2, 1, 8, 8])), /expected shape \[1, 1, H, W\]/);
     assert.throws(() => assertDetectionTensor(tensor([1, 2, 8, 8])), /expected shape \[1, 1, H, W\]/);
     assert.throws(() => assertRecognitionTensor(tensor([1, 2, 2, 1]), ['日']), /expected 3 positive safe-integer dimensions/);
-    assert.throws(() => assertRecognitionTensor(tensor([2, 3, 2]), ['日']), /expected shape \[1, T, 2\]/);
+    assert.throws(() => assertRecognitionTensor(tensor([2, 3, 2]), ['日']), /expected shape \[1, T, classes\]/);
 });
 
 test('catches the original missing-space dictionary mismatch instead of dropping its class', () => {
@@ -55,9 +59,32 @@ test('catches the original missing-space dictionary mismatch instead of dropping
     const dictionaryWithoutSpace = Array(18708).fill('字');
     assert.throws(
         () => assertRecognitionTensor(recognition, dictionaryWithoutSpace),
-        /18708 dictionary entries plus CTC blank.*received \[1, 1, 18710\]/,
+        /18708 dictionary entries plus CTC blank.*18710 classes/,
     );
     assertRecognitionTensor(recognition, [...dictionaryWithoutSpace, ' ']);
+});
+
+test('worker reduction checks losing probabilities, first-index ties and the final space class', () => {
+    const data = new Float32Array(3 * 18710);
+    data[18709] = 1;
+    data[18710 + 5] = data[18710 + 17] = 0.5;
+    data[37420] = data[37421] = 0.5;
+    const raw = tensor([1, 3, 18710], data);
+    const compact = compactCtcOutput(raw);
+    assertCtcOutput(compact, 18710);
+    assert.deepEqual([...compact.data], [18709, 1, 5, 0.5, 0, 0.5]);
+    for (const bad of [NaN, -Infinity, -0.01]) {
+        data[100] = bad;
+        assert.throws(() => compactCtcOutput(raw), /probabilities/);
+    }
+});
+
+test('rejects malformed or out-of-vocabulary worker pairs before decoding', () => {
+    for (const pair of [[0.5, 1], [3, 1], [-1, 1], [0, NaN], [0, 2], [1]]) {
+        const compact = { ...tensor([1, 1, 2], new Float32Array(pair)), ctcClasses: 3 };
+        assert.throws(() => assertCtcOutput(compact, 3), /contract mismatch/);
+    }
+    assert.throws(() => assertCtcOutput(tensor([1, 1, 2]), 3), /contract mismatch/);
 });
 
 test('rejects invalid dimensions and an unsafe element-count product before reading data', () => {

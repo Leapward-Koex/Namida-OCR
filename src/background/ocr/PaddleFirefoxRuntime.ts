@@ -1,4 +1,4 @@
-import { assertDetectionTensor, assertRecognitionClassCount } from './PaddleOnnxModelContract';
+import { assertDetectionTensor, assertCtcOutput } from './PaddleOnnxModelContract';
 import { PaddleOnnxRuntime } from './PaddleOnnxRuntime';
 import type {
     PaddleAccelerationStatus, PaddleExecutionProvider, PaddleModelInput, PaddleModelOutput, PaddleWorkerModel,
@@ -95,7 +95,7 @@ export class PaddleFirefoxRuntime {
             // A small map also reaches the detector's small-matrix kernels.
             { model: detector, inputs: [zeros(64, 128)], validate: assertDetectionTensor },
             { model: recognizer, inputs: [zeros(48, 320), zeros(48, 331)], validate: (out: PaddleModelOutput) =>
-                assertRecognitionClassCount(out, recognizer.outputClasses!) },
+                assertCtcOutput(out, recognizer.outputClasses!) },
         ];
         void gpu.warmup(probes).then(() => {
             if (this.candidate?.runtime !== gpu) return;
