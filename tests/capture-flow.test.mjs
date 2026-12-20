@@ -52,7 +52,7 @@ test('settings default to Paddle, honor saved engines, and apply upscaling by ba
     assert.equal((await context.exports.Settings.getCaptureSettings()).showRecognizedTextPopup, false);
 });
 
-test('removes the overlay before calling selection completion and preserves border/DPR geometry', () => {
+test('cancels without capture and removes the overlay before completing a later selection', () => {
     const attached = new Set();
     const elements = [];
     const document = {
@@ -71,7 +71,8 @@ test('removes the overlay before calling selection completion and preserves bord
             return element;
         },
     };
-    const context = vm.createContext({ exports: {}, document, window: { devicePixelRatio: 2 } });
+    const window = Object.assign(new EventTarget(), { devicePixelRatio: 2 });
+    const context = vm.createContext({ exports: {}, document, window, HTMLIFrameElement: class {} });
     vm.runInContext(overlayCode, context);
     let result;
     const overlay = new context.exports.SnipOverlay((selection) => {
@@ -80,11 +81,22 @@ test('removes the overlay before calling selection completion and preserves bord
     });
     overlay.show();
     const root = elements[0];
+    const escape = () => Object.assign(new Event('keydown', { cancelable: true }), { key: 'Escape' });
+    root.listeners.get('mousedown')({ preventDefault() {}, clientX: 20, clientY: 10 });
+    assert.equal(window.dispatchEvent(escape()), false);
+    assert.equal(attached.size, 0);
+    assert.equal(root.listeners.size, 0);
+    assert.equal(result, undefined, 'Escape must not request a screenshot.');
+
+    overlay.show();
+    root.listeners.get('mouseup')({});
+    assert.equal(result, undefined, 'Releasing a cancelled drag must not complete a new snip.');
     root.listeners.get('mousedown')({ preventDefault() {}, clientX: 100, clientY: 80 });
     root.listeners.get('mousemove')({ clientX: 300, clientY: 180 });
     root.listeners.get('mouseup')({});
     assert.deepEqual(result, { left: 200, top: 160, width: 408, height: 208 });
     assert.equal(root.listeners.size, 0);
+    assert.equal(window.dispatchEvent(escape()), true, 'Escape belongs to the page after a completed snip.');
 });
 
 async function checkCapture(origin, backend, expectedReadback) {

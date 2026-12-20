@@ -1,5 +1,71 @@
 import { expect, test } from './extension.fixtures';
 import { NamidaMessageAction } from '../src/interfaces/message';
+import type { Worker } from '@playwright/test';
+
+async function startSnip(serviceWorker: Worker) {
+    await serviceWorker.evaluate(async (action) => {
+        const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+        if (!tab.id) throw new Error('Capture test has no active tab.');
+        await chrome.tabs.sendMessage(tab.id, { action });
+    }, NamidaMessageAction.SnipPage);
+}
+
+for (const dragging of [false, true]) {
+    test(`Escape cancels a snip ${dragging ? 'during' : 'before'} a drag`, async ({ page, serviceWorker }) => {
+        await serviceWorker.evaluate(() => chrome.storage.sync.set({ OcrBackend: 'tesseract' }));
+        await page.goto('/ocr-page.html');
+        await page.bringToFront();
+        await page.evaluate(() => {
+            const input = document.createElement('input');
+            document.body.appendChild(input);
+            input.focus();
+            document.addEventListener('keydown', (event) => {
+                if (event.key === 'Escape') input.value += 'Escape';
+            });
+        });
+        const overlay = page.getByTestId('namida-snip-overlay');
+        const box = page.getByTestId('namida-snip-selection-box');
+        await startSnip(serviceWorker);
+        await expect(overlay).toBeVisible();
+        await page.keyboard.press('Shift');
+        await expect(overlay).toBeVisible();
+        if (dragging) {
+            await page.mouse.move(220, 180);
+            await page.mouse.down();
+            await page.mouse.move(460, 340);
+            await expect(box).toBeVisible();
+        }
+        await page.keyboard.press('Escape');
+        await expect(overlay).toHaveCount(0, { timeout: 2000 });
+        await page.keyboard.press('Escape');
+        await expect(page.locator('input:focus')).toHaveValue('Escape');
+
+        await startSnip(serviceWorker);
+        if (dragging) await page.mouse.up();
+        await expect(overlay).toBeVisible();
+        await expect(box).toBeHidden();
+        await page.keyboard.press('Escape');
+        await expect(overlay).toHaveCount(0);
+    });
+}
+
+test('Escape cancels a snip when an embedded page had focus', async ({ page, serviceWorker }) => {
+    await serviceWorker.evaluate(() => chrome.storage.sync.set({ OcrBackend: 'tesseract' }));
+    await page.goto('/ocr-page.html');
+    await page.bringToFront();
+    await page.evaluate(() => {
+        const frame = document.createElement('iframe');
+        document.body.appendChild(frame);
+        frame.contentWindow!.focus();
+    });
+    await expect(page.locator('iframe')).toBeFocused();
+    await startSnip(serviceWorker);
+    const overlay = page.getByTestId('namida-snip-overlay');
+    await expect(overlay).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(overlay).toHaveCount(0, { timeout: 2000 });
+    await expect(page.locator('iframe')).toBeFocused();
+});
 
 test('captures clean pixels without the snip overlay, OCR status, or previous result', async ({ page, context, serviceWorker, extensionId }, testInfo) => {
     await serviceWorker.evaluate(async () => {
@@ -64,11 +130,7 @@ test('captures clean pixels without the snip overlay, OCR status, or previous re
         }
         // Chromium permits at most two captureVisibleTab calls per second.
         await page.waitForTimeout(600);
-        await serviceWorker.evaluate(async (action) => {
-            const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-            if (!tab.id) throw new Error('Capture test has no active tab.');
-            await chrome.tabs.sendMessage(tab.id, { action });
-        }, NamidaMessageAction.SnipPage);
+        await startSnip(serviceWorker);
         await expect(page.getByTestId('namida-snip-overlay')).toBeVisible();
         await page.mouse.move(220, 180);
         await page.mouse.down();

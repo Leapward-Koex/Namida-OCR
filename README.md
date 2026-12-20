@@ -45,7 +45,7 @@
    Press **Alt + Q** on windows or **Option + Q** on mac on any web page. A snipping overlay will appear.
 
 2. **Select the Region**  
-   Click and drag to highlight the area you want to OCR.
+   Click and drag to highlight the area you want to scan. Press **Escape** before or during the drag to cancel without taking a screenshot.
 
 3. **Upscale & OCR**  
    Your selected OCR engine reads the region locally. PaddleOCR handles upscaling automatically.
