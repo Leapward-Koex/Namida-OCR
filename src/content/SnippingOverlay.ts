@@ -8,6 +8,7 @@ export interface SelectionRect {
 export class SnipOverlay {
     private overlay: HTMLDivElement;
     private selectionBox: HTMLDivElement;
+    private focusedFrame: HTMLIFrameElement | null = null;
     private isSnipping: boolean = false;
     private startX: number = 0;
     private startY: number = 0;
@@ -55,6 +56,15 @@ export class SnipOverlay {
         this.overlay.addEventListener('mousedown', this.startSelection);
         this.overlay.addEventListener('mousemove', this.updateSelection);
         this.overlay.addEventListener('mouseup', this.endSelection);
+        window.addEventListener('keydown', this.onKeyDown, { capture: true });
+
+        // Key events inside an iframe never reach the top-level window.
+        const focused = document.activeElement;
+        if (focused instanceof HTMLIFrameElement) {
+            this.focusedFrame = focused;
+            this.overlay.tabIndex = -1;
+            this.overlay.focus({ preventScroll: true });
+        }
     }
 
     public hide() {
@@ -63,9 +73,20 @@ export class SnipOverlay {
         this.overlay.removeEventListener('mousedown', this.startSelection);
         this.overlay.removeEventListener('mousemove', this.updateSelection);
         this.overlay.removeEventListener('mouseup', this.endSelection);
+        window.removeEventListener('keydown', this.onKeyDown, { capture: true });
+        const frame = document.activeElement === this.overlay ? this.focusedFrame : null;
+        this.focusedFrame = null;
         document.body.removeChild(this.overlay);
         this.selectionBox.style.display = 'none';
         this.isSnipping = false;
+        frame?.focus({ preventScroll: true });
+    }
+
+    private onKeyDown = (e: KeyboardEvent) => {
+        if (e.key !== 'Escape') return;
+        e.preventDefault();
+        e.stopPropagation();
+        this.hide();
     }
 
     private startSelection = (e: MouseEvent) => {
@@ -81,7 +102,7 @@ export class SnipOverlay {
     }
 
     private updateSelection = (e: MouseEvent) => {
-        if (!this.selectionBox.style.display) return;
+        if (this.selectionBox.style.display !== 'block') return;
 
         this.currentX = e.clientX;
         this.currentY = e.clientY;
@@ -98,7 +119,7 @@ export class SnipOverlay {
     }
 
     private endSelection = (e: MouseEvent) => {
-        if (!this.selectionBox.style.display) return;
+        if (this.selectionBox.style.display !== 'block') return;
 
         const rect = this.selectionBox.getBoundingClientRect();
         const selection: SelectionRect = {
