@@ -6,8 +6,12 @@
 }
 
 body {
-    font-family: "Segoe UI", Tahoma, Geneva, Verdana, sans-serif;
+    font-family: system-ui, "Hiragino Sans", "Yu Gothic UI", Meiryo, "Noto Sans CJK JP", "Noto Sans JP", sans-serif;
     background: #f9f9f9;
+}
+
+button, input, select, option {
+    font-family: inherit;
 }
 
 /* Container */

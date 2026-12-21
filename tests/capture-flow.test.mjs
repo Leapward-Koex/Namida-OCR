@@ -188,7 +188,7 @@ test('nested capture restorers are idempotent and keep existing or newly created
     const FloatingWindow = loadFloatingWindow({
         document: {
             body: { appendChild() {} },
-            createElement() { return { style: { visibility: '' }, setAttribute() {}, appendChild() {}, addEventListener() {} }; },
+            createElement() { return { style: { visibility: '', setProperty() {} }, setAttribute() {}, appendChild() {}, addEventListener() {} }; },
         },
     });
     for (const restoreOrder of [[0, 1], [1, 0]]) {

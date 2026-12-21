@@ -19,6 +19,8 @@ test('copies OCR with the popup on or off and applies readings only to the activ
     cdp.on('Runtime.executionContextCreated', ({ context }) => executionContexts.push(context));
     await cdp.send('Runtime.enable');
     await page.goto('/ocr-page.html');
+    // Sites can target the overlay's descendants directly, including ruby and rt.
+    await page.addStyleTag({ content: 'body, body * { font-family: serif !important; }' });
     await page.bringToFront();
     const contentContext = () => executionContexts.find((entry) => entry.origin === `chrome-extension://${extensionId}`);
     await expect.poll(contentContext).toBeDefined();
@@ -34,6 +36,7 @@ test('copies OCR with the popup on or off and applies readings only to the activ
         furigana: NamidaMessageAction.GenerateFurigana, preload: NamidaMessageAction.PreloadOcr, text,
     })})`);
 
+    const floatingWindow = page.getByTestId('namida-floating-window');
     const result = page.getByTestId('namida-floating-window-text');
     const progress = () => inContent('globalThis.furiganaProbe.progress()');
     const replyWithReadings = () => inContent(`globalThis.furiganaProbe.reply(${JSON.stringify(tokens)})`);
@@ -55,6 +58,9 @@ test('copies OCR with the popup on or off and applies readings only to the activ
     await expect.poll(progress).toEqual({ copies: [text], requested: [] });
     expect(await result.textContent()).toBe(text);
     await expect(result.locator('ruby,b')).toHaveCount(0);
+    const family = await result.evaluate(element => getComputedStyle(element).fontFamily);
+    expect(family).toMatch(/^system-ui, .*sans-serif$/);
+    await expect(page.locator('#fixture-copy')).toHaveCSS('font-family', 'serif');
 
     await snip('hiragana');
     // The tokenizer response is still held. The base text and clipboard are ready.
@@ -63,6 +69,9 @@ test('copies OCR with the popup on or off and applies readings only to the activ
     await expect(result.locator('rt')).toHaveCount(0);
     await replyWithReadings();
     await expect(result.locator('rt')).toHaveText('にほんご');
+    await expect(result.locator('ruby')).toHaveAttribute('lang', 'ja');
+    const fonts = (elements: Element[]) => [...new Set(elements.map(element => getComputedStyle(element).fontFamily))];
+    expect(await floatingWindow.locator('*').evaluateAll(fonts)).toEqual([family]);
     expect(await result.evaluate(element => {
         const copy = element.cloneNode(true) as HTMLElement;
         copy.querySelectorAll('rt').forEach(reading => reading.remove());
@@ -86,10 +95,12 @@ test('copies OCR with the popup on or off and applies readings only to the activ
 
     const popup = await context.newPage();
     await popup.goto(`chrome-extension://${extensionId}/ui/popup.html`);
+    await expect(popup.locator('#furigana-example')).toHaveAttribute('lang', 'ja');
+    await expect(popup.locator('#furigana-example rt').first()).toBeVisible();
+    expect(await popup.locator('body, h1, label, input, button, select, option, ruby, rt').evaluateAll(fonts)).toEqual([family]);
     const showPopup = popup.getByRole('checkbox', { name: 'Show scan results on the page' });
     await expect(showPopup).toBeChecked();
     await showPopup.uncheck();
-    const floatingWindow = page.getByTestId('namida-floating-window');
     await expect(floatingWindow).toHaveCount(0);
 
     await popup.reload();

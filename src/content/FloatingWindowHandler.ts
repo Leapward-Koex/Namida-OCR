@@ -4,6 +4,16 @@ import { Settings } from "../interfaces/Storage";
 import { SpeechSynthesisHandler } from "./SpeechHandler";
 import { TTSWrapper } from "./TTSWrapper";
 
+const WINDOW_FONT = 'system-ui, "Hiragino Sans", "Yu Gothic UI", Meiryo, "Noto Sans CJK JP", "Noto Sans JP", sans-serif';
+
+// Keep text accessible to dictionary extensions while overriding site fonts,
+// including rules applied directly to buttons, ruby and rt.
+function createWindowElement<K extends keyof HTMLElementTagNameMap>(tag: K, fontFamily = 'inherit'): HTMLElementTagNameMap[K] {
+    const element = document.createElement(tag);
+    element.style.setProperty('font-family', fontFamily, 'important');
+    return element;
+}
+
 type FloatingWindowState = {
     loading?: boolean;
     text?: string;
@@ -75,8 +85,9 @@ export class FloatingWindow {
                 continue;
             }
 
-            const ruby = document.createElement('ruby');
-            const rt = document.createElement('rt');
+            const ruby = createWindowElement('ruby');
+            ruby.lang = 'ja';
+            const rt = createWindowElement('rt');
             rt.textContent = type === FuriganaType.Hiragana ? FuriganaHandler.toHiragana(reading) : reading;
             ruby.append(surface, rt);
             content.append(ruby);
@@ -142,7 +153,7 @@ export class FloatingWindow {
             return;
         }
 
-        const floatingDiv = document.createElement('div');
+        const floatingDiv = createWindowElement('div', WINDOW_FONT);
         floatingDiv.setAttribute('data-testid', 'namida-floating-window');
         floatingDiv.style.position = 'fixed';
         floatingDiv.style.right = '20px';
@@ -157,15 +168,15 @@ export class FloatingWindow {
         floatingDiv.style.opacity = '1';
         floatingDiv.style.transition = 'opacity 0.4s ease';
 
-        const headerRow = document.createElement('div');
+        const headerRow = createWindowElement('div');
         headerRow.style.display = 'flex';
         headerRow.style.justifyContent = 'space-between';
         headerRow.style.alignItems = 'center';
 
-        const titleEl = document.createElement('span');
+        const titleEl = createWindowElement('span');
         titleEl.style.fontWeight = 'bold';
 
-        const dismissButton = document.createElement('button');
+        const dismissButton = createWindowElement('button');
         dismissButton.innerText = '×';
         dismissButton.style.background = 'transparent';
         dismissButton.style.color = '#fff';
@@ -181,7 +192,7 @@ export class FloatingWindow {
         headerRow.appendChild(titleEl);
         headerRow.appendChild(dismissButton);
 
-        const textContainer = document.createElement('div');
+        const textContainer = createWindowElement('div');
         textContainer.style.background = '#333';
         textContainer.style.borderRadius = '6px';
         textContainer.style.marginTop = '8px';
@@ -190,11 +201,11 @@ export class FloatingWindow {
         textContainer.style.padding = '10px';
         textContainer.style.whiteSpace = 'pre-wrap';
 
-        const buttonRow = document.createElement('div');
+        const buttonRow = createWindowElement('div');
         buttonRow.style.display = 'none';
         buttonRow.style.marginTop = '10px';
 
-        const speakButton = document.createElement('button');
+        const speakButton = createWindowElement('button');
         speakButton.innerText = 'Speak';
         speakButton.style.background = '#1976d2';
         speakButton.style.color = '#fff';
