@@ -8,7 +8,7 @@ const { backend, headed, model, comparisonWorkers, startupCheck } = parseArgs(ar
 const testResultsDir = path.resolve(process.cwd(), 'test-results');
 const comparisonPath = path.join(testResultsDir, 'ocr-backend-comparison.json');
 const startupCheckPath = path.join(testResultsDir, 'ocr-backend-startup-check.json');
-const backends = backend ? [backend] : ['tesseract', 'scribejs', 'paddleonnx'];
+const backends = backend ? [backend] : ['tesseract', 'paddleonnx'];
 const runs = [];
 
 if (startupCheck) {
@@ -229,7 +229,7 @@ function normalizeConfiguredWorkers(value) {
 function normalizeBackend(value) {
     const trimmedValue = value.trim().toLowerCase();
 
-    if (trimmedValue === 'tesseract' || trimmedValue === 'scribejs' || trimmedValue === 'paddleonnx') {
+    if (trimmedValue === 'tesseract' || trimmedValue === 'paddleonnx') {
         return trimmedValue;
     }
 

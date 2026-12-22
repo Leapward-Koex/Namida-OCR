@@ -3,7 +3,6 @@ import type { OcrBackend, OcrBackendRuntimeSettings } from './OcrBackend';
 import type { OcrDebugSnapshot } from './OcrDebugSnapshot';
 import type { PaddleAccelerationStatus } from './PaddleWorkerProtocol';
 
-type OcrBackendModule = { ConfiguredOcrBackend: new () => OcrBackend };
 export type OcrRecognitionResult = {
     recognizedText: string | undefined;
     debugSnapshot: OcrDebugSnapshot | null;
@@ -25,9 +24,9 @@ export class OcrService {
 
     private static async getBackend(): Promise<OcrBackend> {
         if (!this.backend) {
-            const module = await import('namida-ocr-backend') as OcrBackendModule;
-            const backend = new module.ConfiguredOcrBackend();
-            await backend.setDebugEnabled?.(this.debugEnabled);
+            const { RuntimeSelectableOcrBackend } = await import('./RuntimeSelectableOcrBackend');
+            const backend = new RuntimeSelectableOcrBackend();
+            await backend.setDebugEnabled(this.debugEnabled);
             this.backend = backend;
         }
         return this.backend;

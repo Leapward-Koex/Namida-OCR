@@ -1,35 +1,16 @@
 import { PSM } from 'tesseract.js';
-import { DEFAULT_OCR_BACKEND, Settings, type OcrBackendKind } from '../../interfaces/Storage';
+import { Settings, type OcrBackendKind } from '../../interfaces/Storage';
 import type { OcrBackend, OcrBackendRuntimeSettings } from './OcrBackend';
 import { PaddleOnnxOcrBackend } from './PaddleOnnxOcrBackend';
 import { TesseractOcrBackend } from './TesseractOcrBackend';
 import type { OcrDebugSnapshot } from './OcrDebugSnapshot';
 import type { PaddleAccelerationStatus } from './PaddleWorkerProtocol';
 
-type SupportedRuntimeBackendKind = 'tesseract' | 'paddleonnx';
-
-type RuntimeBackend = OcrBackend & {
-    setGpuEnabled?(enabled: boolean): Promise<void> | void;
-};
-
-type RuntimeBackendSettings = {
-    backend: SupportedRuntimeBackendKind;
-    paddleGpuEnabled: boolean;
-};
-
-function normalizeRuntimeBackendKind(backend: OcrBackendKind): SupportedRuntimeBackendKind {
-    if (backend === 'paddleonnx') {
-        return 'paddleonnx';
-    }
-
-    return 'tesseract';
-}
-
 export class RuntimeSelectableOcrBackend implements OcrBackend {
-    private activeBackend: RuntimeBackend | null = null;
+    private activeBackend: OcrBackend | null = null;
     private activeBackendKey: string | null = null;
     private debugEnabled = false;
-    private runtimeSettingsOverride: RuntimeBackendSettings | null = null;
+    private runtimeSettingsOverride: OcrBackendRuntimeSettings | null = null;
     private operationTail: Promise<unknown> = Promise.resolve();
 
     private enqueue<T>(operation: () => Promise<T>): Promise<T> {
@@ -62,10 +43,7 @@ export class RuntimeSelectableOcrBackend implements OcrBackend {
     }
 
     public async setRuntimeSettings(settings: OcrBackendRuntimeSettings): Promise<void> {
-        this.runtimeSettingsOverride = {
-            backend: normalizeRuntimeBackendKind(settings.backend),
-            paddleGpuEnabled: settings.paddleGpuEnabled,
-        };
+        this.runtimeSettingsOverride = { ...settings };
     }
 
     public async getLastDebugSnapshot(): Promise<OcrDebugSnapshot | null> {
@@ -91,7 +69,7 @@ export class RuntimeSelectableOcrBackend implements OcrBackend {
         await backend?.terminate();
     }
 
-    private async ensureBackend(settings: RuntimeBackendSettings): Promise<RuntimeBackend> {
+    private async ensureBackend(settings: OcrBackendRuntimeSettings): Promise<OcrBackend> {
         const backendKey = this.getBackendKey(settings);
 
         if (this.activeBackend && this.activeBackendKey === backendKey) {
@@ -115,7 +93,7 @@ export class RuntimeSelectableOcrBackend implements OcrBackend {
         return backend;
     }
 
-    private createBackend(backend: SupportedRuntimeBackendKind): RuntimeBackend {
+    private createBackend(backend: OcrBackendKind): OcrBackend {
         if (backend === 'paddleonnx') {
             return new PaddleOnnxOcrBackend();
         }
@@ -123,7 +101,7 @@ export class RuntimeSelectableOcrBackend implements OcrBackend {
         return new TesseractOcrBackend();
     }
 
-    private getBackendKey(settings: RuntimeBackendSettings): string {
+    private getBackendKey(settings: OcrBackendRuntimeSettings): string {
         if (settings.backend === 'paddleonnx') {
             return `${settings.backend}:${settings.paddleGpuEnabled ? 'gpu' : 'cpu'}`;
         }
@@ -131,21 +109,16 @@ export class RuntimeSelectableOcrBackend implements OcrBackend {
         return settings.backend;
     }
 
-    private async getSettings(captured: RuntimeBackendSettings | null): Promise<RuntimeBackendSettings> {
+    private async getSettings(captured: OcrBackendRuntimeSettings | null): Promise<OcrBackendRuntimeSettings> {
         if (captured) {
             return captured;
         }
 
-        const [ocrBackend, paddleGpuEnabled] = await Promise.all([
+        const [backend, paddleGpuEnabled] = await Promise.all([
             Settings.getOcrBackend(),
             Settings.getPaddleOnnxGpuEnabled(),
         ]);
 
-        return {
-            backend: normalizeRuntimeBackendKind(ocrBackend ?? DEFAULT_OCR_BACKEND),
-            paddleGpuEnabled,
-        };
+        return { backend, paddleGpuEnabled };
     }
 }
-
-export { RuntimeSelectableOcrBackend as ConfiguredOcrBackend };

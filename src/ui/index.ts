@@ -1,13 +1,12 @@
 import { commands, runtime, storage, tabs } from "webextension-polyfill";
 import {
-    DEFAULT_OCR_BACKEND,
     DEFAULT_OCR_MODEL,
     DEFAULT_PADDLE_ONNX_GPU_ENABLED,
     DEFAULT_SHOW_RECOGNIZED_TEXT_POPUP,
     FuriganaTypeString,
     Settings,
     StorageKey,
-    type OcrBackendKind,
+    normalizeOcrBackendKind,
     TesseractTextDirectionString,
     UpscalingModeString,
 } from "../interfaces/Storage";
@@ -254,8 +253,7 @@ async function loadSettings(
     updateFuriganaExample(furiganaTypeSelect.value as FuriganaTypeString)
     windowTimeoutSelect.value =
         (values[StorageKey.WindowTimeout] as string | undefined) || "30000";
-    ocrBackendSelect.value =
-        normalizePopupBackend((values[StorageKey.OcrBackend] as string | undefined) ?? DEFAULT_OCR_BACKEND);
+    ocrBackendSelect.value = normalizeOcrBackendKind(values[StorageKey.OcrBackend]);
     upscalingSelect.value =
         (values[StorageKey.UpscalingMode] as string | undefined) || UpscalingModeString.Canvas;
     tesseractTextDirectionSelect.value = getTesseractTextDirectionFromModel(
@@ -267,14 +265,6 @@ async function loadSettings(
         (values[StorageKey.SaveOcrCrop] as boolean | undefined) ?? false;
     showSpeakButtonCheckbox.checked =
         (values[StorageKey.ShowSpeakButton] as boolean | undefined) ?? true;
-}
-
-function normalizePopupBackend(backend: string | undefined): OcrBackendKind {
-    if (backend === 'paddleonnx') {
-        return backend;
-    }
-
-    return 'tesseract';
 }
 
 function getTesseractTextDirectionFromModel(model: string | undefined): TesseractTextDirectionString {

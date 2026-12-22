@@ -63,14 +63,13 @@ function harness({ recognize, init, failSetup = false } = {}) {
     }
     const selectable = load('background/ocr/RuntimeSelectableOcrBackend.ts', {
         '../../interfaces/Storage': {
-            DEFAULT_OCR_BACKEND: 'tesseract',
             Settings: { async getOcrBackend() { return 'paddleonnx'; }, async getPaddleOnnxGpuEnabled() { return true; } },
         },
         './PaddleOnnxOcrBackend': { PaddleOnnxOcrBackend: MockBackend },
         './TesseractOcrBackend': { TesseractOcrBackend: MockBackend },
     });
     const dependencies = {};
-    Object.defineProperty(dependencies, 'namida-ocr-backend', { get() { imports++; return selectable; } });
+    Object.defineProperty(dependencies, './RuntimeSelectableOcrBackend', { get() { imports++; return selectable; } });
     const { OcrService } = load('background/ocr/OcrService.ts', dependencies);
     return { service: OcrService, Selector: selectable.RuntimeSelectableOcrBackend, instances, events, get imports() { return imports; } };
 }

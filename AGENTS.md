@@ -22,7 +22,6 @@ When changing permissions, background execution, popup behavior, or shortcut flo
 - `src/background/FuriganaTokenizer.ts`: lazy Kuromoji initialization and word readings in the Firefox background page or Chromium offscreen document.
 - `src/background/ocr/OcrService.ts`: OCR backend selection and lifecycle management for offscreen/background OCR.
 - `src/background/ocr/TesseractOcrBackend.ts`: bundled Tesseract worker creation and OCR cleanup/scoring behavior.
-- `src/background/ocr/ScribeOcrBackend.ts`: experimental `scribe.js-ocr` backend wired for local extension assets only.
 - `src/background/ocr/PaddleOnnxOcrBackend.ts`: orchestrates the local PP-OCRv6 detector, rectified text regions, recognizer, and debug records.
 - `src/background/ocr/PaddleModelPipeline.ts`: BGR tensor preparation, detector/recognizer resize and padding, and greedy CTC decoding of the winning classes and probabilities.
 - `src/background/ocr/PaddleDbPostProcess.ts`: reference DB contours, polygon scoring, Clipper unclip, and quadrilateral output.
@@ -46,9 +45,9 @@ When changing permissions, background execution, popup behavior, or shortcut flo
 - OCR, upscaling, and furigana generation are expected to run locally from the extension bundle.
 - Build the compact Kuromoji dictionary from the installed IPADIC assets using `scripts/compact-kuromoji-dictionary.cjs`. Keep the `.dat.zg` filenames and bundled license notices. Preserve the vocabulary, readings, and costs that determine token selection. Load it only when both the recognized text popup and furigana are enabled, using browser-native gzip decompression where available. Plain clipboard text and the floating result must be available while readings load.
 - Keep traineddata, WASM, and model assets bundled locally. Do not switch this project to CDN downloads or server-backed OCR.
-- Package Tesseract language data as uncompressed `libs/tesseract-lang/*.traineddata` for every browser to avoid Edge Add-ons rejecting `.gz` assets. If a source model is gzipped, decompress it during the build. Keep both Tesseract and experimental Scribe worker options at `gzip: false`.
+- Package Tesseract language data as uncompressed `libs/tesseract-lang/*.traineddata` for every browser to avoid Edge Add-ons rejecting `.gz` assets. If a source model is gzipped, decompress it during the build. Keep Tesseract's `gzip: false`.
+- Compile the Tesseract browser worker from source. Keep `scripts/local-tesseract-loader.cjs` scoped to the worker, core and language defaults, and use `src/background/LocalUpscalerModel.ts` for the bundled x2 model. Even unused CDN loaders must stay out of the extension. On dependency upgrades, review any changed defaults and new URL literals flagged by `scripts/offline-assets.cjs`. Allow only verified informational links.
 - Firefox's Tesseract worker retries a failed Work Offline fetch of its own bundled language data through XMLHttpRequest. Exercise this on a fresh packaged install so cached models cannot mask a loading failure.
-- Any `scribe.js-ocr` integration must continue to use extension-local language/model assets. Do not rely on its CDN fallback.
 - Any `paddleonnx` integration must continue to use extension-local ONNX, dictionary, manifest, and ONNX Runtime JSEP/WASM assets. Do not rely on remote model fetches or runtime downloads.
 - Keep Paddle's Firefox Work Offline fallback for bundled models. Gecko can reject worker `fetch()` before reaching a local `moz-extension:` resource. The worker uses XMLHttpRequest for the same validated model URL when this happens. Verify changes to the loading path with a fresh, packaged Firefox XPI installed after enabling Work Offline.
 - Keep both committed PaddleOCR bundles local to the repo when Chromium/server and Firefox/mobile packaging are supported, but only copy the browser-appropriate bundle into `dist/` at build time.
@@ -63,16 +62,15 @@ When changing permissions, background execution, popup behavior, or shortcut flo
 
 - `npm run build:chrome`
 - `npm run build:firefox`
-- `npm run test:build`: validates automatic browser version ordering, local/CI identity, and package verification. `python -m unittest discover -s tests -p test_release_archives.py` checks release ZIP identity and layout.
+- `npm run test:build` validates version ordering, local/CI identity, offline loaders and package verification. `python -m unittest discover -s tests -p test_release_archives.py` checks release ZIP identity and layout.
 - `npm run prepare:paddleocr-onnx`: downloads the official PP-OCRv6 medium detector/recognizer ONNX repos, extracts the recognition dictionary from `inference.yml`, and refreshes the committed Chromium/server PaddleOCR bundle metadata.
 - `npm run prepare:paddleocr-onnx:firefox`: downloads the official PP-OCRv6 small detector plus medium recognizer ONNX repos, extracts the recognition dictionary from `inference.yml`, and refreshes the committed Firefox default mixed PaddleOCR bundle metadata.
 - `npm run prepare:paddleocr-onnx:mobile`: downloads the compact PP-OCRv6 tiny detector plus small recognizer ONNX repos, extracts the recognition dictionary from `inference.yml`, and refreshes the compact override PaddleOCR bundle metadata.
 - `npm run test:e2e`: builds the Chromium extension with PaddleOCR by default and runs the Playwright suite.
 - `npm run test:e2e:tesseract`: runs the Chromium Playwright OCR suite with the bundled `tesseract` backend.
-- `npm run test:e2e:scribejs`: runs the Chromium Playwright OCR suite with the experimental `scribejs` backend.
 - `npm run test:e2e:paddleonnx`: runs the Chromium Playwright OCR suite with the bundled `paddleonnx` backend.
 - `npm run test:e2e:paddleonnx:no-fallback`: disables Namida's CPU retry so WebGPU failures surface directly. It does not disable CPU operator placement inside an ORT WebGPU session. Failed workers must still be terminated.
-- `npm run test:e2e:compare-backends`: builds and runs the Playwright OCR dataset against `tesseract`, experimental `scribejs`, and `paddleonnx`, then writes a comparison summary to `test-results/`.
+- `npm run test:e2e:compare-backends` builds and runs the Playwright OCR dataset against `tesseract` and `paddleonnx`, then writes a comparison summary to `test-results/`.
 - `npm run test:e2e:compare-models`: runs the OCR dataset with Tesseract against the bundled `jpn*` models and writes comparison output to `test-results/`.
 - `npm run test:paddle:unit`: runs preparation/CTC, geometry, reading-order, backend/runtime, capture-flow, scoring, and accuracy-gate tests without loading OCR models.
 - `npm run test:ocr:regression -- --actual <summary.json>`: runs `node scripts/check-ocr-regression.mjs` against `reports/ocr-performance.md` by default. Use `--baseline <before-summary.json>` for a controlled before/after comparison. It checks each baseline case, exact matches, and aggregate scores, including original/general cohorts. JSON with raw text additionally checks spacing-sensitive accuracy; extra cases cannot offset a regression. Changed labels, input hashes, or provider/model metadata invalidate comparisons.
@@ -81,7 +79,7 @@ When changing permissions, background execution, popup behavior, or shortcut flo
 
 When running Playwright from this repo, always use at least 5 workers/runners so failures surface quickly. The local runner wrappers clamp lower worker values up to `5`.
 
-The default OCR backend is `paddleonnx`. Apply the build-time default when `OcrBackend` is absent from synced storage so existing profiles with no saved choice use the current default on upgrade. Save `OcrBackend` when the user switches engines in the popup. Normal builds offer bundled `paddleonnx` and `tesseract`, and `NAMIDA_OCR_BACKEND` or `--env ocr_backend=...` can change the build-time default.
+The default OCR backend is `paddleonnx`. Apply the build-time default when `OcrBackend` is absent from synced storage or names an unsupported engine. Save `OcrBackend` when the user switches engines in the popup. Both `paddleonnx` and `tesseract` are bundled, and `NAMIDA_OCR_BACKEND` or `--env ocr_backend=...` can change the build-time default.
 
 Firefox builds should package the smaller PP-OCRv6 `mobile_det_server_rec` mixed PaddleOCR bundle (`small_det` + `medium_rec`) by default to stay within Firefox add-on size limits. Chromium builds should continue to package the PP-OCRv6 `server` bundle (`medium_det` + `medium_rec`) by default unless `NAMIDA_PADDLE_ONNX_MODEL_VARIANT` / `--env paddleonnx_model_variant=...` explicitly overrides that selection.
 
@@ -91,7 +89,6 @@ Playwright exercises the Chromium extension harness. The separate release suite 
 
 - The recognized text popup is enabled by default. When disabled, OCR still copies successful results to the clipboard and skips the floating progress, result, and error states.
 - The default Tesseract OCR model is `jpn_vert`.
-- The optional `scribejs` backend is experimental. Treat timeouts or missing OCR output as runtime integration failures first, not as OCR-quality regressions.
 - The `paddleonnx` backend runs pure PaddleOCR ONNX inference with no Tesseract fallback. Investigate startup/session failures and unexpected missing regions or empty output on known-text fixtures as integration issues first. A blank image should return no text.
 - Chromium/server and Firefox/mobile PaddleOCR bundles may have different package sizes, startup time, and OCR accuracy characteristics. Evaluate regressions against the bundle that the target browser actually ships.
 - The popup presents `tesseract` as the faster/lower-accuracy option and `paddleonnx` as the slower/higher-accuracy option. Tesseract-only and Paddle-only controls should stay scoped to the matching backend in the popup.
@@ -197,6 +194,5 @@ Remove-Item Env:NAMIDA_TEST_OCR_INPUT_MODE
 - Preserve the browser-extension-only architecture.
 - Preserve offline behavior and the no-server product boundary.
 - Keep Chrome/Edge and Firefox differences explicit in manifests and runtime code.
-- Flag `scribe.js-ocr` changes as licensing-sensitive. The npm package is AGPL-3.0, so do not assume it is shippable under the current project license without an explicit licensing decision.
 - Flag `paddleonnx` model and runtime asset changes when they materially affect extension package size, startup time, or browser compatibility.
 - If a change affects browser support, packaging, or OCR expectations, update this file along with the README or related docs.

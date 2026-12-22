@@ -107,7 +107,9 @@ Local builds need no environment setup: they use numeric version `2.0.0` and sho
 
 ZIPs have `manifest.json` at their root. Chromium packages serve Chrome and Edge, and Firefox retains its smaller detector bundle. Chromium can load the extracted directory in developer mode. The Firefox ZIP requires temporary loading or Mozilla signing for normal installation. CI also attaches `browser-regression.json` with the tested ZIP hashes for store promotion.
 
-Tesseract language assets are packaged as uncompressed `libs/tesseract-lang/jpn.traineddata` and `jpn_vert.traineddata` for all browsers because Edge Add-ons rejects the `.gz` files. The release ZIP still compresses these assets for distribution. Tesseract and experimental Scribe load the same local model data with `gzip: false`; OCR quality is unchanged.
+Tesseract loads uncompressed `libs/tesseract-lang/jpn.traineddata` and `jpn_vert.traineddata` with `gzip: false` on all browsers because Edge Add-ons rejects `.gz` files. The release ZIP still compresses these assets for distribution.
+
+Webpack builds the Tesseract worker from the installed source. [The Tesseract loader](scripts/local-tesseract-loader.cjs) replaces the library's worker, core and language CDN defaults with bundled paths. [The UpscalerJS loader](src/background/LocalUpscalerModel.ts) accepts only the bundled x2 model. Production builds and the package verifier scan scripts, HTML, stylesheets and JSON for remote URLs, including unused defaults in lazy chunks. When upgrading a dependency, review changes to the loaders and any new URLs. [The URL list](scripts/offline-assets.cjs) covers informational links such as help pages and library credits.
 
 Run `npm run test:build` and `python -m unittest discover -s tests -p test_release_archives.py` to check version ordering and release packaging guards. After a default production build, `node scripts/verify-extension-build.cjs dist chrome` (or `firefox`) checks the generated identity and bundle.
 
@@ -167,7 +169,7 @@ npm run test:release
 
 The runner builds the two production packages in a temporary directory. It starts clean browser profiles one at a time, sends the real Alt+Q shortcut, drags over known Japanese text, and checks the floating result, furigana and plain-text paste. The clipboard check replaces the clipboard on the test desktop.
 
-The checks cover a first snip with PaddleOCR and its default acceleration, both Tesseract directions after selecting Tesseract, PaddleOCR with CPU explicitly selected, a blank selection, and saved settings. A proxy blocks external HTTP and HTTPS requests. The test fixture is served on loopback. Firefox installs the packaged add-on in Work Offline mode.
+The checks cover a first snip with PaddleOCR and its default acceleration, both Tesseract directions, a snip with the bundled AI upscaler, PaddleOCR with CPU explicitly selected, a blank selection, and saved settings. A proxy blocks external HTTP and HTTPS requests. The test fixture is served on loopback. Firefox installs the packaged add-on in Work Offline mode.
 
 Use `npm run test:release -- --browser edge` for a single browser. To reproduce a CI failure with its exact package, run `python tests/release/run.py --browser edge --archive path/to/chromium.zip` (use the Firefox ZIP for Firefox). The runner uses installed drivers or Selenium Manager. To select specific executables, set the matching environment variables, such as `NAMIDA_EDGE_BINARY` and `NAMIDA_EDGE_DRIVER`.
 
@@ -175,13 +177,11 @@ Each browser writes a `summary.json` with the checks, browser version and archiv
 
 ### Runtime and testing
 
-- The default OCR backend is `paddleonnx`. The extension uses this default when `OcrBackend` is absent from synced storage and saves an engine choice when the user changes it in the popup.
+- The default OCR backend is `paddleonnx`. If the synced `OcrBackend` value is absent or no longer supported, the extension uses the build default. Changing the engine in the popup saves the new choice.
 - Tesseract keeps the original recognition as its baseline. Uncertain results get one local retry with a small white border and reduced image size for larger crops; a retry replaces the original only when confidence, text score, Japanese-character ratio, and text retention checks agree. Confident results use a single pass.
 - Tesseract worker requests and Chromium offscreen creation are serialized to handle simultaneous snips safely. `node --test tests/tesseract-backend.test.mjs` checks worker/retry behavior; `tests/tesseract.spec.ts` checks concurrent horizontal OCR and vertical model loading with networking disabled.
 - The OCR runtime and backend implementations live under `src/background/ocr/`.
-- The popup can switch between bundled `paddleonnx` and `tesseract` at runtime in normal builds.
-- You can still choose the default OCR backend at build time with `NAMIDA_OCR_BACKEND` or `webpack --env ocr_backend=...`.
-- Available build-time backends are `paddleonnx`, `tesseract`, and experimental `scribejs`.
+- The popup switches between `paddleonnx` and `tesseract`. Both engines are bundled. Choose the default at build time with `NAMIDA_OCR_BACKEND` or `webpack --env ocr_backend=...`.
 - `paddleonnx` uses bundled local assets under `models/paddleocr/` plus matching `onnxruntime-web` JSEP/WASM assets in a dedicated extension worker. Each GPU inference checks for validation, memory and internal errors before accepting the result. WebGPU device loss, provider errors and timeouts terminate the entire worker before retrying once in a fresh CPU worker. This keeps hung ORT state out of the retry. WebNN is excluded because the bundled dynamic models are not validated for that provider.
 - On Windows, Chrome and Edge with the default server bundle can warm the WebGPU compiler cache while you select a region. This runs once after the detector loads, on the same device that runs OCR. It requires at least eight logical processors and a browser memory estimate of at least 8 GiB. Up to four programs compile concurrently, with a 1.25 second time budget. In-flight jobs can finish later. No extra model, inference or GPU worker is needed. Cache reuse and memory cost vary with the GPU and driver.
 - Chromium server builds generate `libs/paddleocr/webgpu-programs.json` locally from the pinned ONNX Runtime Web 1.24.3 package. [The generator](scripts/paddle-webgpu-programs.cjs) uses internal JSEP APIs. When updating ORT or the models, compare the generated programs to a fresh detector and recognizer capture including wide lines, then recheck [the shader fingerprint](tests/paddle-webgpu-programs.test.mjs). Run `npm run test:paddle:unit` and measure fresh profiles, subsequent snips and peak memory separately.
@@ -194,12 +194,11 @@ Each browser writes a `summary.json` with the checks, browser version and archiv
 - Override the packaged Paddle bundle with `NAMIDA_PADDLE_ONNX_MODEL_VARIANT=<bundle-name>` or `webpack --env paddleonnx_model_variant=<bundle-name>` when you need a non-default browser/model combination such as `server`, `mobile`, `mobile_det_server_rec`, or `server_det_mobile_rec`.
 - Set `NAMIDA_PADDLE_ONNX_DISABLE_WASM_FALLBACK=1` or pass `--env paddleonnx_disable_wasm_fallback=true` to make WebGPU failures fatal for no-fallback testing. Failed workers are still discarded. This disables Namida's CPU retry; it does not prohibit ORT from placing individual graph operations on the CPU.
 - `npm run prepare:paddleocr-onnx` regenerates the default `server` bundle, `npm run prepare:paddleocr-onnx:firefox` regenerates the Firefox mixed bundle, and `npm run prepare:paddleocr-onnx:mobile` regenerates the compact override. [prepare-paddleocr-onnx.py](prepare-paddleocr-onnx.py) uses pinned repository revisions and verifies ONNX/export-YAML hashes from [sources.json](models/paddleocr/sources.json), preserves `inference.yml`, and extracts the dictionary and model settings. These downloads are development preparation; extension use remains offline.
-- `npm run test:e2e` runs the Chromium Playwright OCR suite with PaddleOCR by default. `npm run test:e2e:tesseract`, `npm run test:e2e:scribejs`, and `npm run test:e2e:paddleonnx` select a specific backend.
+- `npm run test:e2e` runs the Chromium Playwright OCR suite with PaddleOCR by default. `npm run test:e2e:tesseract` and `npm run test:e2e:paddleonnx` select a specific backend.
 - `npm run test:e2e:paddleonnx:no-fallback` runs the Chromium Playwright OCR suite against `paddleonnx` with CPU retry disabled so WebGPU failures are surfaced directly.
-- `npm run test:e2e:compare-backends` runs the Chromium Playwright OCR dataset against `tesseract`, experimental `scribejs`, and `paddleonnx` and writes `test-results/ocr-backend-comparison.json`.
+- `npm run test:e2e:compare-backends` runs the Chromium Playwright OCR dataset against `tesseract` and `paddleonnx` and writes `test-results/ocr-backend-comparison.json`.
 - `.github/workflows/ocr-performance.yml` checks relevant pushes and pull requests against a distinct baseline commit. Both Paddle builds run with the same fixtures, browser, CPU/WASM provider, and five workers; any individual-case or cohort regression fails the job. Before/after artifacts are retained. A separate job publishes [reports/ocr-performance.md](reports/ocr-performance.md) only after successful checks on `master`; benchmark and PR jobs have read-only permissions.
 - Playwright runs in this repo should use at least 5 workers. The local runner wrappers clamp lower worker counts up to `5`.
-- The `scribejs` backend is experimental, must keep using bundled local assets only, and the published `scribe.js-ocr` package is AGPL-3.0 licensed.
 - The `paddleonnx` backend uses a bundled multilingual recognition model after text detection, with no Tesseract fallback.
 
 ### PaddleOCR implementation

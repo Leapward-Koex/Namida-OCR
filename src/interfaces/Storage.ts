@@ -18,19 +18,15 @@ export enum StorageKey {
 }
 
 export const DEFAULT_OCR_MODEL = __NAMIDA_OCR_MODEL__;
-export type OcrBackendKind = 'tesseract' | 'scribejs' | 'paddleonnx';
+export type OcrBackendKind = 'tesseract' | 'paddleonnx';
+export const DEFAULT_OCR_BACKEND: OcrBackendKind = __NAMIDA_OCR_BACKEND__ === 'tesseract' ? 'tesseract' : 'paddleonnx';
 export const DEFAULT_PADDLE_ONNX_GPU_ENABLED = true;
 export const DEFAULT_SHOW_RECOGNIZED_TEXT_POPUP = true;
 
-function normalizeOcrBackendKind(backend: string): OcrBackendKind {
-    if (backend === 'scribejs' || backend === 'paddleonnx') {
-        return backend;
-    }
-
-    return 'tesseract';
+export function normalizeOcrBackendKind(backend: unknown): OcrBackendKind {
+    return backend === 'tesseract' || backend === 'paddleonnx' ? backend : DEFAULT_OCR_BACKEND;
 }
 
-export const DEFAULT_OCR_BACKEND: OcrBackendKind = normalizeOcrBackendKind(__NAMIDA_OCR_BACKEND__);
 const OCR_MODEL_PATTERN = /^[A-Za-z0-9_-]+$/;
 
 export enum FuriganaTypeString {
@@ -164,7 +160,7 @@ export class Settings {
 
     public static async getCaptureSettings() {
         const values = await readSyncStorage([StorageKey.OcrBackend, StorageKey.UpscalingMode, StorageKey.ShowRecognizedTextPopup]);
-        const backend = normalizeOcrBackendKind((values[StorageKey.OcrBackend] as string | undefined) ?? DEFAULT_OCR_BACKEND);
+        const backend = normalizeOcrBackendKind(values[StorageKey.OcrBackend]);
         const upscale = backend === 'paddleonnx' ? UpscaleMethod.None
             : this.getUpscalingModeFromString(values[StorageKey.UpscalingMode] as string | undefined);
         const showRecognizedTextPopup = (values[StorageKey.ShowRecognizedTextPopup] as boolean | undefined)
@@ -174,7 +170,7 @@ export class Settings {
 
     public static async getOcrBackend() {
         const values = await readSyncStorage(StorageKey.OcrBackend);
-        return normalizeOcrBackendKind((values[StorageKey.OcrBackend] as string | undefined) ?? DEFAULT_OCR_BACKEND);
+        return normalizeOcrBackendKind(values[StorageKey.OcrBackend]);
     }
 
     public static async getPaddleOnnxGpuEnabled() {

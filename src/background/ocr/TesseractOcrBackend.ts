@@ -205,5 +205,3 @@ export class TesseractOcrBackend implements OcrBackend {
         return bundle;
     }
 }
-
-export { TesseractOcrBackend as ConfiguredOcrBackend };

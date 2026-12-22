@@ -3,7 +3,6 @@ import { NamidaMessageAction } from '../src/interfaces/message';
 import type { PaddleAccelerationStatus } from '../src/background/ocr/PaddleWorkerProtocol';
 
 test('entering snip mode preloads both local Paddle sessions before capture and reuses them for a scan', async ({ page, context, serviceWorker, extensionId }) => {
-    test.skip(process.env.NAMIDA_TEST_OCR_BACKEND === 'scribejs', 'Scribe-only builds do not expose Paddle.');
     test.skip(process.env.NAMIDA_TEST_EXPECT_STRICT_GPU === '1', 'This test explicitly selects CPU execution.');
     test.setTimeout(180_000);
     await serviceWorker.evaluate(async () => {

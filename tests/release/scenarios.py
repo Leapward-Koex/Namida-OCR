@@ -264,6 +264,14 @@ def run_scenarios(driver, extension_origin, fixture_origin, browser, check):
         assert_paste(driver, "現在")
         dismiss(driver)
 
+    with check("Tesseract snip with the bundled AI upscaler offline"):
+        show_popup()
+        choose(driver, "#upscaling-mode", "tensorflow")
+        show_fixture()
+        snip(driver, "#vertical", title)
+        assert_result(driver, "現在")
+        dismiss(driver)
+
     with check("Tesseract horizontal snip with the alternative language model"):
         show_popup()
         choose(driver, "#tesseract-text-direction", "horizontal")

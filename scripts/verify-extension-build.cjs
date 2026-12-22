@@ -2,6 +2,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { createBuildInfo, validateVersion } = require('./build-info.cjs');
+const { isRuntimeAsset, verifyOfflineAsset } = require('./offline-assets.cjs');
 
 function verifyExtensionBuild(directory, browser, expected = createBuildInfo()) {
     const read = name => JSON.parse(fs.readFileSync(path.join(directory, name), 'utf8'));
@@ -29,12 +30,21 @@ function verifyExtensionBuild(directory, browser, expected = createBuildInfo()) 
     function walk(folder) {
         for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
             const filename = path.join(folder, entry.name);
-            if (entry.isDirectory()) walk(filename);
-            else if (entry.name === 'manifest.json') assert.equal(filename, path.join(directory, 'manifest.json'), 'Nested manifest');
+            if (entry.isDirectory()) {
+                walk(filename);
+                continue;
+            }
+            if (entry.name === 'manifest.json') assert.equal(filename, path.join(directory, 'manifest.json'), 'Nested manifest');
+            if (isRuntimeAsset(filename)) verifyOfflineAsset(path.relative(directory, filename), fs.readFileSync(filename));
         }
     }
     walk(directory);
     for (const filename of ['ui/index.js', 'ui/popup.html', 'paddle-worker/index.js',
+        'libs/tesseract-worker/worker.min.js',
+        ...(browser === 'firefox' ? ['libs/tesseract-worker/tesseract.min.js'] : []),
+        'libs/tesseract-core/tesseract-core-lstm.wasm.js', 'libs/tesseract-core/tesseract-core-simd-lstm.wasm.js',
+        'libs/tesseract-lang/jpn.traineddata', 'libs/tesseract-lang/jpn_vert.traineddata',
+        'libs/tensorflow/x2/model.json', 'libs/tensorflow/x2/group1-shard1of1.bin',
         'libs/paddleocr/detection/v6/det.onnx', 'libs/paddleocr/languages/chinese/rec.onnx']) {
         assert.ok(fs.statSync(path.join(directory, filename)).size > 0, `Missing/empty ${filename}`);
     }

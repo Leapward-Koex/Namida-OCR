@@ -68,8 +68,18 @@ test('packaging verifier rejects stale identity, wrong browser bundle and nested
         write('build-info.json', info);
         write('libs/paddleocr/paddleocr-manifest.json', { variant: 'server' });
         for (const filename of ['ui/index.js', 'ui/popup.html', 'paddle-worker/index.js',
+            'libs/tesseract-worker/worker.min.js',
+            'libs/tesseract-core/tesseract-core-lstm.wasm.js', 'libs/tesseract-core/tesseract-core-simd-lstm.wasm.js',
+            'libs/tesseract-lang/jpn.traineddata', 'libs/tesseract-lang/jpn_vert.traineddata',
+            'libs/tensorflow/x2/model.json', 'libs/tensorflow/x2/group1-shard1of1.bin',
             'libs/paddleocr/detection/v6/det.onnx', 'libs/paddleocr/languages/chinese/rec.onnx']) write(filename, 'fixture');
         assert.equal(verifyExtensionBuild(directory, 'chrome', info).buildId, info.buildId);
+        write('611/index.js', 'const workerPath = `https://cdn.jsdelivr.net/npm/tesseract.js@v${v}/dist/worker.min.js`;');
+        assert.throws(() => verifyExtensionBuild(directory, 'chrome', info), /Unexpected remote URL in 611.*index.js/);
+        write('611/index.js', 'const workerPath = "/libs/tesseract-worker/worker.min.js";');
+        write('libs/tesseract-worker/worker.min.js', '');
+        assert.throws(() => verifyExtensionBuild(directory, 'chrome', info), /Missing\/empty .*worker.min.js/);
+        write('libs/tesseract-worker/worker.min.js', 'fixture');
         assert.throws(() => verifyExtensionBuild(directory, 'chrome', make(43)), /identity mismatch/);
         write('libs/paddleocr/paddleocr-manifest.json', { variant: 'mobile' });
         assert.throws(() => verifyExtensionBuild(directory, 'chrome', info));

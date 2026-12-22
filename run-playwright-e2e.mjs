@@ -342,7 +342,7 @@ function normalizeBooleanFlag(value) {
 function normalizeBackend(value) {
     const trimmedValue = value.trim().toLowerCase();
 
-    if (trimmedValue === 'tesseract' || trimmedValue === 'scribejs' || trimmedValue === 'paddleonnx') {
+    if (trimmedValue === 'tesseract' || trimmedValue === 'paddleonnx') {
         return trimmedValue;
     }
 

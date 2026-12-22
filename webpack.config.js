@@ -4,6 +4,8 @@ const zlib = require('zlib');
 const webpack = require('webpack');
 const CopyPlugin = require('copy-webpack-plugin');
 const { createBuildInfo } = require('./scripts/build-info.cjs');
+const localTesseractLoader = require('./scripts/local-tesseract-loader.cjs');
+const { isRuntimeAsset, verifyOfflineAsset } = require('./scripts/offline-assets.cjs');
 const {
     compactKuromojiDictionary,
     KUROMOJI_DICTIONARY_DIRECTORY,
@@ -92,22 +94,15 @@ module.exports = (env = {}) => {
     const ocrModel = env.ocr_model || process.env.NAMIDA_OCR_MODEL || 'jpn_vert';
     const ocrBackend = env.ocr_backend || process.env.NAMIDA_OCR_BACKEND || 'paddleonnx';
     const paddleOcrModelVariant = resolvePaddleOcrModelVariant(browser, env);
-    const includePaddlePrograms = browser === 'chrome' && paddleOcrModelVariant === 'server' && ocrBackend !== 'scribejs';
+    const includePaddlePrograms = browser === 'chrome' && paddleOcrModelVariant === 'server';
     const disablePaddleOnnxWasmFallback = normalizeBooleanEnvFlag(
         env.paddleonnx_disable_wasm_fallback ?? process.env.NAMIDA_PADDLE_ONNX_DISABLE_WASM_FALLBACK,
     );
-    const resolvedOcrBackend = ocrBackend === 'scribejs'
-        ? 'scribejs'
-        : ocrBackend === 'paddleonnx'
-            ? 'paddleonnx'
-            : 'tesseract';
+    if (!['paddleonnx', 'tesseract'].includes(ocrBackend)) {
+        throw new Error(`Unsupported OCR backend: ${ocrBackend}`);
+    }
     const resolveAliases = {
-        'namida-ocr-backend$': path.resolve(
-            __dirname,
-            resolvedOcrBackend === 'scribejs'
-                ? 'src/background/ocr/ScribeOcrBackend.ts'
-                : 'src/background/ocr/RuntimeSelectableOcrBackend.ts',
-        ),
+        './loadModel.browser$': path.resolve(__dirname, 'src/background/LocalUpscalerModel.ts'),
         'namida-background-ocr-service$': path.resolve(
             __dirname,
             browser === 'chrome'
@@ -115,22 +110,6 @@ module.exports = (env = {}) => {
                 : 'src/background/ocr/BackgroundOcrService.ts',
         ),
     };
-
-    if (resolvedOcrBackend === 'scribejs') {
-        // scribe.js-ocr 0.10.1's SIMD core variants abort at recognize() with a missing
-        // DotProductSSE symbol in our build/runtime. Force its worker-script imports to the
-        // matching non-SIMD cores until the upstream package is usable as-is.
-        Object.assign(resolveAliases, {
-            '../core/tesseract-core-relaxedsimd-lstm.js$': path.resolve(__dirname, 'node_modules/scribe.js-ocr/tess/core/tesseract-core-lstm.js'),
-            '../core/tesseract-core-simd-lstm.js$': path.resolve(__dirname, 'node_modules/scribe.js-ocr/tess/core/tesseract-core-lstm.js'),
-            '../core/tesseract-core-relaxedsimd.js$': path.resolve(__dirname, 'node_modules/scribe.js-ocr/tess/core/tesseract-core.js'),
-            '../core/tesseract-core-simd.js$': path.resolve(__dirname, 'node_modules/scribe.js-ocr/tess/core/tesseract-core.js'),
-            '../core_vanilla/tesseract-core-relaxedsimd-lstm.js$': path.resolve(__dirname, 'node_modules/scribe.js-ocr/tess/core_vanilla/tesseract-core-lstm.js'),
-            '../core_vanilla/tesseract-core-simd-lstm.js$': path.resolve(__dirname, 'node_modules/scribe.js-ocr/tess/core_vanilla/tesseract-core-lstm.js'),
-            '../core_vanilla/tesseract-core-relaxedsimd.js$': path.resolve(__dirname, 'node_modules/scribe.js-ocr/tess/core_vanilla/tesseract-core.js'),
-            '../core_vanilla/tesseract-core-simd.js$': path.resolve(__dirname, 'node_modules/scribe.js-ocr/tess/core_vanilla/tesseract-core.js'),
-        });
-    }
 
     const createManifest = (buildInfo) => {
         const broswerSpecificManifest = JSON.parse(
@@ -154,6 +133,14 @@ module.exports = (env = {}) => {
             content: './src/content/index.ts',
             ui: './src/ui/index.ts',
             offscreen: './src/offscreen/index.ts',
+            // The precompiled npm worker embeds CDN defaults for the core and
+            // traineddata. Build from source so the same loader covers both.
+            'tesseract-worker': {
+                import: 'tesseract.js/src/worker-script/browser/index.js',
+                filename: browser === 'firefox'
+                    ? 'libs/tesseract-worker/tesseract.min.js' : 'libs/tesseract-worker/worker.min.js',
+                chunkLoading: 'import-scripts',
+            },
             'paddle-worker': {
                 import: './src/paddle-worker/index.ts',
                 chunkLoading: 'import-scripts',
@@ -176,6 +163,10 @@ module.exports = (env = {}) => {
         module: {
             rules: [
                 {
+                    test: localTesseractLoader.matches,
+                    loader: require.resolve('./scripts/local-tesseract-loader.cjs'),
+                },
+                {
                     test: /\.tsx?$/,
                     use: 'ts-loader',
                     exclude: /node_modules/,
@@ -183,10 +174,24 @@ module.exports = (env = {}) => {
             ],
         },
         plugins: [
+            {
+                apply(compiler) {
+                    if (compiler.options.mode !== 'production') return;
+                    compiler.hooks.thisCompilation.tap('VerifyOfflineAssets', compilation => {
+                        compilation.hooks.processAssets.tap({
+                            name: 'VerifyOfflineAssets',
+                            stage: webpack.Compilation.PROCESS_ASSETS_STAGE_REPORT,
+                        }, () => {
+                            for (const { name, source } of compilation.getAssets()) {
+                                if (isRuntimeAsset(name)) verifyOfflineAsset(name, source.source());
+                            }
+                        });
+                    });
+                },
+            },
             new webpack.DefinePlugin({
                 process: 'undefined',
-                DISABLE_DOCX_XLSX: JSON.stringify(true),
-                __NAMIDA_OCR_BACKEND__: JSON.stringify(resolvedOcrBackend),
+                __NAMIDA_OCR_BACKEND__: JSON.stringify(ocrBackend),
                 __NAMIDA_OCR_MODEL__: JSON.stringify(ocrModel),
                 __NAMIDA_PADDLE_ONNX_DISABLE_WASM_FALLBACK__: JSON.stringify(disablePaddleOnnxWasmFallback),
                 __NAMIDA_PADDLE_WEBGPU_PROGRAMS__: JSON.stringify(includePaddlePrograms),
@@ -202,8 +207,6 @@ module.exports = (env = {}) => {
                     // { from: 'node_modules/tesseract.js-core/tesseract-core-simd.wasm.js', to: 'libs/tesseract-core/tesseract-core-simd.wasm.js' },  // These exceed firefox 4MB js file limit
                     { from: 'node_modules/tesseract.js-core/tesseract-core-lstm.wasm.js', to: 'libs/tesseract-core/tesseract-core-lstm.wasm.js' },
                     { from: 'node_modules/tesseract.js-core/tesseract-core-simd-lstm.wasm.js', to: 'libs/tesseract-core/tesseract-core-simd-lstm.wasm.js' },
-                    { from: 'node_modules/tesseract.js/dist/worker.min.js', to: browser === 'firefox'
-                        ? 'libs/tesseract-worker/tesseract.min.js' : 'libs/tesseract-worker/worker.min.js' },
                     ...(browser === 'firefox' ? [{
                         from: 'src/background/ocr/tesseract-firefox-worker.js', to: 'libs/tesseract-worker/worker.min.js',
                     }] : []),
@@ -274,7 +277,7 @@ module.exports = (env = {}) => {
                             }
                             compilation.emitAsset('manifest.json', new webpack.sources.RawSource(JSON.stringify(createManifest(buildInfo), null, 2)));
                             compilation.emitAsset('build-info.json', new webpack.sources.RawSource(JSON.stringify({
-                                ...buildInfo, browser, ocrBackend: resolvedOcrBackend, ocrModel, paddleOcrModelVariant,
+                                ...buildInfo, browser, ocrBackend, ocrModel, paddleOcrModelVariant,
                             }, null, 2)));
                         });
                     });

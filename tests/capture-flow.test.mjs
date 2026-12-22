@@ -36,9 +36,13 @@ test('settings default to Paddle, honor saved engines, and apply upscaling by ba
         } } } },
     });
     vm.runInContext(compile('../src/interfaces/Storage.ts'), context);
-    for (const engine of [undefined, 'tesseract', 'paddleonnx', 'scribejs']) {
+    for (const [engine, expectedBackend] of [
+        [undefined, 'paddleonnx'],
+        ['tesseract', 'tesseract'],
+        ['paddleonnx', 'paddleonnx'],
+        ['retired-engine', 'paddleonnx'],
+    ]) {
         if (engine !== undefined) stored.OcrBackend = engine;
-        const expectedBackend = engine ?? 'paddleonnx';
         assert.equal(await context.exports.Settings.getOcrBackend(), expectedBackend);
         for (const [mode, manual] of [[undefined, 1], ['old-setting', 1], ['none', 0], ['canvas', 1], ['tensorflow', 2]]) {
             stored.UpscalingMode = mode;

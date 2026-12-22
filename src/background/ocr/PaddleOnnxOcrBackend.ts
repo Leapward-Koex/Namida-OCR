@@ -241,5 +241,3 @@ export class PaddleOnnxOcrBackend implements OcrBackend {
 function debugCandidate(id: string, result: CtcResult): OcrDebugCandidateSnapshot {
     return { id, text: result.text, confidence: result.confidence * 100 };
 }
-
-export { PaddleOnnxOcrBackend as ConfiguredOcrBackend };

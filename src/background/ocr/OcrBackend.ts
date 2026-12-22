@@ -1,9 +1,10 @@
 import { PSM } from 'tesseract.js';
+import type { OcrBackendKind } from '../../interfaces/Storage';
 import type { OcrDebugSnapshot } from './OcrDebugSnapshot';
 import type { PaddleAccelerationStatus } from './PaddleWorkerProtocol';
 
 export type OcrBackendRuntimeSettings = {
-    backend: 'tesseract' | 'paddleonnx';
+    backend: OcrBackendKind;
     paddleGpuEnabled: boolean;
 };
 

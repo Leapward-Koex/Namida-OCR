@@ -3,7 +3,6 @@ import { expect, test } from './extension.fixtures';
 import { NamidaMessageAction } from '../src/interfaces/message';
 
 test('Paddle locks upscaling and preserves the Tesseract preference across popup reloads', async ({ page, serviceWorker, extensionId }) => {
-    test.skip(process.env.NAMIDA_TEST_OCR_BACKEND === 'scribejs', 'Scribe-only builds do not expose Paddle.');
     await serviceWorker.evaluate(() => chrome.storage.sync.set({ OcrBackend: 'tesseract' }));
     await page.goto(`chrome-extension://${extensionId}/ui/popup.html`);
     const backend = page.getByLabel('OCR engine');

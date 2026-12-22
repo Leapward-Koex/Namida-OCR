@@ -5,6 +5,7 @@ import type { Page, TestInfo, Worker } from '@playwright/test';
 import { expect, test } from './extension.fixtures';
 import type { OcrDebugAttemptSnapshot, OcrDebugCropSnapshot, OcrDebugSnapshot } from '../src/background/ocr/OcrDebugSnapshot';
 import { NamidaMessageAction } from '../src/interfaces/message';
+import type { OcrBackendKind } from '../src/interfaces/Storage';
 import type { OcrCase, PageSegModeSetting, UpscalingModeSetting } from './ocr-cases';
 import { ocrCases } from './ocr-cases';
 import { scoreOcrCase, type OcrCaseResult } from './ocr-metrics';
@@ -190,7 +191,7 @@ async function seedExtensionSettings(
     serviceWorker: Worker,
     pageSegMode: PageSegModeSetting,
     upscalingMode: UpscalingModeSetting,
-    ocrBackend: 'tesseract' | 'scribejs' | 'paddleonnx',
+    ocrBackend: OcrBackendKind,
     ocrModel: string,
 ) {
     await serviceWorker.evaluate(async ({
@@ -222,14 +223,10 @@ async function seedExtensionSettings(
     });
 }
 
-function normalizeTestOcrBackend(
-    backend: string | undefined,
-): 'tesseract' | 'scribejs' | 'paddleonnx' {
-    if (backend === 'tesseract' || backend === 'scribejs') {
-        return backend;
-    }
-
-    return 'paddleonnx';
+function normalizeTestOcrBackend(backend: string | undefined): OcrBackendKind {
+    if (!backend) return 'paddleonnx';
+    if (backend === 'tesseract' || backend === 'paddleonnx') return backend;
+    throw new Error(`Invalid OCR backend: ${backend}`);
 }
 
 async function attachCaseResult(testInfo: TestInfo, result: OcrCaseResult) {

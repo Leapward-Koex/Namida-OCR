@@ -14,7 +14,6 @@ type Fixtures = { context: BrowserContext; page: Page; serviceWorker: Worker; ex
 type Probe = Awaited<ReturnType<typeof prepareProbe>>;
 
 test.describe('Paddle acceleration and recovery', () => {
-    test.skip(process.env.NAMIDA_TEST_OCR_BACKEND === 'scribejs', 'The Scribe-only build has no runtime Paddle selector.');
     test.skip(expectStrictGpu, 'The strict build has a dedicated test that forbids CPU retry.');
     test.setTimeout(180_000);
 
@@ -217,7 +216,6 @@ test.describe('Paddle acceleration and recovery', () => {
 
 test.describe('Paddle strict GPU execution', () => {
     test.skip(!expectStrictGpu, 'Set NAMIDA_TEST_EXPECT_STRICT_GPU=1 with the no-CPU-fallback build.');
-    test.skip(process.env.NAMIDA_TEST_OCR_BACKEND === 'scribejs', 'The Scribe-only build has no runtime Paddle selector.');
     test.setTimeout(180_000);
 
     test('strict GPU timeout rejects, terminates its worker, and the next scan starts fresh GPU without CPU retry', async ({ context, page, serviceWorker, extensionId }, testInfo) => {
